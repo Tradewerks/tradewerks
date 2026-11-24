@@ -6,6 +6,7 @@ import { httpError, ErrorCodes } from "../../types/responses.js";
 import { pushInvoice } from "./qbInvoices.js"
 import { syncInvoicePaymentTotals } from "../invoiceService.js"
 import { logExternalSync } from "./qbSyncLog.js"
+import { qbQueryAll } from "./qbQuery.js";
 
 
 /** QuickBooks reference object, e.g. CustomerRef / AccountRef. */
@@ -43,7 +44,19 @@ export interface QBPayment {
     CustomerRef: QBRef;
     DepositToAccountRef?: QBRef;
     ProjectRef?: QBRef;
+    PaymentMethodRef?: QBRef;
     Line: QBPaymentLine[];
+    MetaData: QBMetaData;
+}
+
+interface QBPaymentMethod {
+    Id: string;
+    SyncToken: string;
+    domain: string;
+    Name: string;
+    sparse: boolean;
+    Active: boolean;
+    Type: "CREDIT_CARD" | "NON_CREDIT_CARD";
     MetaData: QBMetaData;
 }
 
@@ -52,6 +65,18 @@ export interface QBPaymentResponse {
     Payment: QBPayment;
     time: string;
 }
+
+interface QBPaymentMethodResponse {
+    PaymentMethod: QBPaymentMethod;
+    time: string;
+}
+
+const methods: Record<string, string> = {
+    cash: "Cash",
+    check: "Check",
+    card: "Credit Card",
+    bank_transfer: "Bank Transfer",
+};
 
 const inFlightPushes = new Map<string, Promise<void>>();
 
@@ -118,6 +143,7 @@ async function doPushPaymentToQB(paymentId: string, organizationId: string) {
     if (!qbCustomerId) {
         throw httpError(400, ErrorCodes.VALIDATION_ERROR, "Customer not found in QuickBooks");
     }
+    const methodId = await qbPaymentMethodId(organizationId, payment.method);
 
     const result = await qbFetch(organizationId, "POST", "/payment", {
         CustomerRef: {
@@ -125,6 +151,7 @@ async function doPushPaymentToQB(paymentId: string, organizationId: string) {
         },
         TotalAmt: Number(payment.amount),
         TxnDate: payment.paid_at.toISOString().split("T")[0],
+        PaymentMethodRef: methodId ? { value: methodId } : undefined,
         Line: [{
             Amount: Number(payment.amount),
             LinkedTxn: [{
@@ -235,12 +262,12 @@ export async function handleInboundPaymentEvent(
 
         const qb = await qbFetch(orgId, "GET", `/payment/${qbPaymentId}`) as QBPaymentResponse;
         const payment = qb.Payment;
-
+        const method = await paymentMethodFromQB(orgId, payment.PaymentMethodRef);
         if (existing){
             await sdb.$transaction(async (tx)=>{
                 await tx.invoice_payment.update({
                     where: { id: existing.id },
-                    data: { amount: payment.TotalAmt, paid_at: new Date(payment.TxnDate) }
+                    data: { amount: payment.TotalAmt, paid_at: new Date(payment.TxnDate), method }
                 });
                 await syncInvoicePaymentTotals(existing.invoice_id, tx as Prisma.TransactionClient);
             });
@@ -304,7 +331,7 @@ export async function handleInboundPaymentEvent(
                     invoice_id: invoice.id,
                     amount: payment.TotalAmt,
                     paid_at: new Date(payment.TxnDate),
-                    method: "QuickBooks",
+                    method: method,
                     qb_payment_id: qbPaymentId,
                     account_id: accountId
                 }
@@ -339,5 +366,60 @@ export async function handleInboundPaymentEvent(
             payload: { message: String(error) },
             organization_id: orgId,
         });
+    }
+}
+
+export async function qbPaymentMethodId(orgId: string, method: string | null) {
+    try {
+        const qbMethod = methods[method ?? ""];
+        if (qbMethod === undefined)
+            return undefined;
+        const paymentMethod = await qbQueryAll<QBPaymentMethod>(orgId, "PaymentMethod", `Name = '${qbMethod}'`);
+        if (paymentMethod[0])
+            return paymentMethod[0].Id;
+        
+        const type = qbMethod === "Credit Card" ? "CREDIT_CARD" : "NON_CREDIT_CARD";
+        const newPaymentMethod = await qbFetch(orgId, "POST", "/paymentmethod", { Name: qbMethod, Type: type }) as QBPaymentMethodResponse;
+
+        await logExternalSync({
+            provider: "quickbooks",
+            external_id: newPaymentMethod.PaymentMethod.Id,
+            entity_type: "payment.method",
+            action: "create",
+            payload: newPaymentMethod.PaymentMethod,
+            organization_id: orgId
+        });
+
+        return newPaymentMethod.PaymentMethod.Id;
+    } catch (err) {
+        await logExternalSync({
+            provider: "quickbooks",
+            external_id: "",
+            entity_type: "payment.method",
+            action: "payment_method_failed",
+            payload: { method, message: String(err) },
+            organization_id: orgId
+        });
+        return undefined;
+    }
+}
+
+export async function paymentMethodFromQB (orgId: string, ref?: QBRef): Promise<string |null> {
+    if (!ref) return null;
+    try {
+        const { PaymentMethod: pm } = await qbFetch(orgId, "GET", `/paymentmethod/${ref.value}`) as QBPaymentMethodResponse;
+        if (pm.Type === "CREDIT_CARD") return "card";
+        const name = pm.Name.toLowerCase();
+        return Object.keys(methods).find(k => methods[k].toLowerCase() === name) ?? "other";
+    } catch (err) {
+        await logExternalSync({
+            provider: "quickbooks",
+            external_id: ref.value,
+            entity_type: "payment.method",
+            action: "payment_method_failed",
+            payload: { message: String(err) },
+            organization_id: orgId,
+        });
+        return null;
     }
 }
