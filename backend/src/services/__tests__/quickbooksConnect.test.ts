@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { orgFindUnique, orgUpdate, groupUpdateMany, notifyTaxCodeNeeds } = vi.hoisted(() => ({
+const { orgFindUnique, orgUpdate, groupUpdateMany, notifyTaxCodeNeeds, refreshUsingToken } = vi.hoisted(() => ({
 	orgFindUnique: vi.fn(),
 	orgUpdate: vi.fn(),
 	groupUpdateMany: vi.fn(),
 	notifyTaxCodeNeeds: vi.fn(),
+	refreshUsingToken: vi.fn(),
 }));
 vi.mock("intuit-oauth", () => ({
 	default: class {
@@ -12,6 +13,7 @@ vi.mock("intuit-oauth", () => ({
 		createToken = vi.fn(async () => ({
 			getJson: () => ({ access_token: "a", refresh_token: "r", expires_in: 3600 }),
 		}));
+		refreshUsingToken = refreshUsingToken;
 	},
 }));
 vi.mock("../appLogger.js", () => ({ log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
@@ -21,7 +23,7 @@ vi.mock("../../lib/context.js", () => {
 	const tx = { organization: { update: orgUpdate }, tax_group: { updateMany: groupUpdateMany } };
 	return {
 		getScopedDb: () => ({
-			organization: { findUnique: orgFindUnique },
+			organization: { findUnique: orgFindUnique, update: orgUpdate },
 			$transaction: async (fn: (t: typeof tx) => unknown) => fn(tx),
 		}),
 	};
@@ -31,10 +33,11 @@ vi.mock("../qb/qbConnectTaxGuard.js", async (orig) => ({
 	notifyTaxCodeNeeds,
 }));
 
-import { handleCallback, handleCallbackRequest } from "../quickbooksService.js";
+import { handleCallback, handleCallbackRequest, getValidToken } from "../quickbooksService.js";
 import { signQbOAuthState } from "../qb/qbOAuthState.js";
 
 process.env.JWT_ACCESS_SECRET = "test-access-secret";
+process.env.QB_TOKEN_ENCRYPTION_KEY = "0".repeat(64);
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -111,5 +114,41 @@ describe("handleCallbackRequest state check", () => {
 		const outcome = await handleCallbackRequest({ state, realmId: "r1" }, "https://x/cb?code=c");
 		expect(outcome).toBe("connected");
 		expect(orgUpdate.mock.calls[0][0].where).toEqual({ id: "org-9" });
+	});
+});
+
+describe("token encryption", () => {
+	it("stores tokens encrypted and hands out plain ones through connect, refresh and reuse", async () => {
+		orgFindUnique.mockResolvedValue({ qb_tax_codes_realm_id: null, qb_passthrough_tax_code_id: null });
+		await handleCallback("https://x/cb?code=c", "org-1", "r1");
+		const saved = orgUpdate.mock.calls[0][0].data;
+		expect(saved.qb_access_token).toMatch(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
+		expect(saved.qb_refresh_token).toMatch(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
+
+		// Expired access token: getValidToken must refresh with the plain refresh token.
+		orgUpdate.mockClear();
+		orgFindUnique.mockResolvedValue({
+			qb_access_token: saved.qb_access_token,
+			qb_refresh_token: saved.qb_refresh_token,
+			qb_token_expires_at: new Date(0),
+			qb_realm_id: "r1",
+		});
+		refreshUsingToken.mockResolvedValue({
+			getJson: () => ({ access_token: "a2", refresh_token: "r2", expires_in: 3600 }),
+		});
+		expect(await getValidToken("org-1")).toEqual({ accessToken: "a2", realmId: "r1" });
+		expect(refreshUsingToken).toHaveBeenCalledWith("r");
+		const refreshed = orgUpdate.mock.calls[0][0].data;
+		expect(refreshed.qb_access_token).not.toBe("a2");
+		expect(refreshed.qb_refresh_token).not.toBe("r2");
+
+		// Fresh access token: the fast path decrypts the stored one.
+		orgFindUnique.mockResolvedValue({
+			qb_access_token: refreshed.qb_access_token,
+			qb_refresh_token: refreshed.qb_refresh_token,
+			qb_token_expires_at: new Date(Date.now() + 3600_000),
+			qb_realm_id: "r1",
+		});
+		expect(await getValidToken("org-1")).toEqual({ accessToken: "a2", realmId: "r1" });
 	});
 });
