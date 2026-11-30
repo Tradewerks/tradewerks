@@ -34,8 +34,11 @@ vi.mock("../../services/otpServce.js", () => ({
 	verifyOTP: vi.fn(),
 }));
 
+vi.mock("../../services/mfaService.js", () => ({ mfaChallengeFor: vi.fn(async () => null) }));
+
 import { db } from "../../db.js";
-import { login, resetPassword, requestPasswordReset } from "../authenticationController.js";
+import { login, resetPassword, requestPasswordReset, issueSessionOrChallenge } from "../authenticationController.js";
+import { mfaChallengeFor } from "../../services/mfaService.js";
 import { refreshAccessToken } from "../../services/jwtService.js";
 import { sendPasswordResetEmail } from "../../services/emailService.js";
 import { logActivity } from "../../services/logger.js";
@@ -51,6 +54,88 @@ beforeEach(() => {
 	fake.technician.findFirst.mockResolvedValue(null);
 	fake.dispatcher.update.mockResolvedValue({});
 	fake.technician.update.mockResolvedValue({});
+	vi.mocked(mfaChallengeFor).mockResolvedValue(null);
+});
+
+const dispatcherRow = (extra: Record<string, unknown> = {}) => ({
+	id: "disp-1",
+	email: "d@x.com",
+	organization_id: "org-1",
+	role: "dispatcher",
+	password: "hashed(pw)",
+	last_login: new Date(),
+	organization_role_id: null,
+	...extra,
+});
+
+const sessionFakes = () => {
+	fake.dispatcher.update.mockResolvedValue({});
+	fake.organization.findUnique.mockResolvedValue({ timezone: "UTC" });
+	fake.jwt_refresh_token.findFirst.mockResolvedValue(null);
+	fake.jwt_refresh_token.create.mockResolvedValue({});
+};
+
+const stageOf = (result: unknown) =>
+	(jwt.decode((result as { data: { pendingToken: string } }).data.pendingToken) as { stage: string }).stage;
+
+describe("login — first login still goes through MFA", () => {
+	it("returns the enroll challenge, not a session, for a first login in an MFA-required org", async () => {
+		fake.technician.findUnique.mockResolvedValue(null);
+		fake.dispatcher.findUnique.mockResolvedValue(dispatcherRow({ last_login: null }));
+		vi.mocked(mfaChallengeFor).mockResolvedValue("enroll");
+
+		const result = await login({ cookie: vi.fn() } as never, "d@x.com", "pw");
+
+		expect(result).toMatchObject({ data: { challenge: "enroll" } });
+		expect(stageOf(result)).toBe("pending_mfa_enroll");
+		expect(fake.jwt_refresh_token.create).not.toHaveBeenCalled();
+	});
+});
+
+describe("issueSessionOrChallenge", () => {
+	it("refuses a missing or deactivated user", async () => {
+		fake.dispatcher.findUnique.mockResolvedValueOnce(null);
+		expect(await issueSessionOrChallenge({ cookie: vi.fn() } as never, "disp-1", "dispatcher"))
+			.toMatchObject({ success: false, error: { code: "INVALID_CREDENTIALS" } });
+
+		fake.dispatcher.findUnique.mockResolvedValueOnce(dispatcherRow({ deactivated_at: new Date() }));
+		expect(await issueSessionOrChallenge({ cookie: vi.fn() } as never, "disp-1", "dispatcher"))
+			.toMatchObject({ success: false, error: { code: "INVALID_CREDENTIALS" } });
+		expect(fake.jwt_refresh_token.create).not.toHaveBeenCalled();
+	});
+
+	it("returns a pending_totp token when the user has an authenticator", async () => {
+		fake.technician.findUnique.mockResolvedValue({ ...dispatcherRow(), id: "tech-1", role: undefined });
+		vi.mocked(mfaChallengeFor).mockResolvedValue("totp");
+
+		const result = await issueSessionOrChallenge({ cookie: vi.fn() } as never, "tech-1", "technician");
+
+		expect(fake.technician.findUnique).toHaveBeenCalledWith({ where: { id: "tech-1" } });
+		expect(result).toMatchObject({ data: { challenge: "totp" } });
+		expect(stageOf(result)).toBe("pending_totp");
+		expect(fake.jwt_refresh_token.create).not.toHaveBeenCalled();
+	});
+
+	it("returns a pending_mfa_enroll token when the org requires MFA and the user has none", async () => {
+		fake.dispatcher.findUnique.mockResolvedValue(dispatcherRow());
+		vi.mocked(mfaChallengeFor).mockResolvedValue("enroll");
+
+		const result = await issueSessionOrChallenge({ cookie: vi.fn() } as never, "disp-1", "dispatcher");
+
+		expect(result).toMatchObject({ data: { challenge: "enroll" } });
+		expect(stageOf(result)).toBe("pending_mfa_enroll");
+		expect(fake.jwt_refresh_token.create).not.toHaveBeenCalled();
+	});
+
+	it("issues a session when no MFA step is needed", async () => {
+		fake.dispatcher.findUnique.mockResolvedValue(dispatcherRow());
+		sessionFakes();
+
+		const result = await issueSessionOrChallenge({ cookie: vi.fn() } as never, "disp-1", "dispatcher");
+
+		expect(result).toMatchObject({ data: { user: { uid: "disp-1", role: "dispatcher" } } });
+		expect(result && "data" in result && result.data).toHaveProperty("token");
+	});
 });
 
 describe("resetPassword — role is derived from the token's owner row (review B1 / S1)", () => {
@@ -72,7 +157,7 @@ describe("resetPassword — role is derived from the token's owner row (review B
 		expect(fake.technician.update).not.toHaveBeenCalled();
 		// lookup asks only for what it needs — never the hash or the token itself
 		const select = fake.dispatcher.findFirst.mock.calls[0][0].select;
-		expect(select).toEqual({ id: true, organization_id: true, password_reset_token_expires_at: true, role: true });
+		expect(select).toEqual({ id: true, email: true, organization_id: true, password_reset_token_expires_at: true, role: true });
 	});
 
 	it("returns 'admin' only when the owning dispatcher row is an admin", async () => {

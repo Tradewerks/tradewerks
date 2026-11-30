@@ -518,8 +518,7 @@ app.post("/reset-password", async (req, res, next) => {
 					),
 				);
 		}
-		const authResult = await issueAuthTokens(res, result.userId, result.role);
-		res.json(createSuccessResponse(authResult?.data ?? null));
+		res.json(createSuccessResponse({ email: result.email }));
 	} catch (err) {
 		next(err);
 	}

@@ -14,7 +14,7 @@ import {
     SSO_ENABLED,
 } from "../services/ssoService.js";
 import { getScopedDb } from '../lib/context.js';
-import { issueAuthTokens } from '../controllers/authenticationController.js';
+import { issueSessionOrChallenge } from '../controllers/authenticationController.js';
 
 const router = Router();
 
@@ -104,7 +104,7 @@ router.post("/exchange", requireSsoEnabled, async (req, res) => {
             .status(401)
             .json(createErrorResponse(ErrorCodes.INVALID_TOKEN, "Invalid code"));
     }
-    const result = await issueAuthTokens(res, response.userId, response.role);
+    const result = await issueSessionOrChallenge(res, response.userId, response.role);
     if (!result || !result.data) {
         return res
             .status(500)
