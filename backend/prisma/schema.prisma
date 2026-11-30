@@ -297,6 +297,7 @@ enum recurring_plan_status {
   Paused
   Completed
   Cancelled
+  Expired
 }
 
 enum billing_mode {
@@ -703,7 +704,8 @@ model client {
   @@index([is_active])
   @@index([is_tax_exempt])
   @@index([created_at])
-  @@index([organization_id])
+  @@index([organization_id, last_activity])
+  @@index([organization_id, name])
 }
 
 model client_external_mapping {
@@ -789,6 +791,7 @@ model request {
   @@index([created_by_dispatcher_id])
   @@index([status, priority]) // Composite for "urgent pending requests"
   @@index([organization_id, created_at])
+  @@index([organization_id, status])
 }
 
 model request_note {
@@ -891,6 +894,8 @@ model quote {
   @@index([request_id, is_active])
   @@index([organization_id, created_at])
   @@index([tax_resolution_id])
+  @@index([organization_id, status])
+  @@index([status, expires_at])
   @@unique([organization_id, quote_number])
 }
 
@@ -1222,8 +1227,8 @@ model job_visit_technician {
   tech        technician @relation(fields: [tech_id], references: [id])
 
   @@id([visit_id, tech_id])
-  @@index([tech_id])
   @@index([visit_id])
+  @@index([tech_id, visit_id])
 }
 
 model visit_tech_time_entry {
@@ -1396,7 +1401,12 @@ model recurring_plan {
   updated_at      DateTime                @updatedAt
   created_by_dispatcher_id String?
   created_by_dispatcher    dispatcher?    @relation("RecurringPlanCreator", fields: [created_by_dispatcher_id], references: [id])
-  
+
+  default_technician_id String?
+  default_technician    technician?       @relation("RecurringPlanDefaultTech", fields: [default_technician_id], references: [id], onDelete: SetNull)
+  expiry_notified_at    DateTime?
+  last_topped_up_at     DateTime?
+
   rules            recurring_rule[]
   occurrences      recurring_occurrence[]
   line_items       recurring_plan_line_item[]
@@ -1409,6 +1419,8 @@ model recurring_plan {
   @@index([organization_id])
   @@index([starts_at])
   @@index([client_id, status])
+  @@index([status, ends_at])
+  @@index([default_technician_id])
 }
 
 model recurring_rule {
@@ -1455,7 +1467,12 @@ model recurring_occurrence {
   
   occurrence_start_at DateTime
   occurrence_end_at   DateTime
-  
+
+  // The rule-computed slot this row fills; never changes on reschedule (idempotency key)
+  original_start_at   DateTime
+  // false = legacy row whose original_start_at was copied from occurrence_start_at, not computed
+  slot_verified       Boolean           @default(true)
+
   status              occurrence_status @default(planned)
 
   // Per-occurrence scheduling constraints (copied from rule at generation; may be overridden on reschedule)
@@ -1479,7 +1496,8 @@ model recurring_occurrence {
   template_version    Int               @default(1)
   
   created_at          DateTime          @default(now())
-  
+
+  @@unique([recurring_plan_id, original_start_at])
   @@index([recurring_plan_id])
   @@index([occurrence_start_at])
   @@index([status])
@@ -3062,6 +3080,7 @@ model technician {
   last_edited_quote_notes   quote_note[]   @relation("QuoteNoteEditor")
   created_recurring_plan_notes      recurring_plan_note[] @relation("RecurringPlanNoteCreator")
   last_edited_recurring_plan_notes  recurring_plan_note[] @relation("RecurringPlanNoteEditor")
+  default_for_recurring_plans       recurring_plan[]      @relation("RecurringPlanDefaultTech")
 
   recorded_invoice_payments    invoice_payment[]
   created_invoice_notes        invoice_note[]    @relation("InvoiceNoteCreator")
@@ -3312,7 +3331,9 @@ model log {
   @@index([timestamp])
   @@index([actor_type, actor_id])
   @@index([actor_type])
-  @@index([organization_id])
+  @@index([organization_id, timestamp])
+  // Plus expression index log_parent_breadcrumb_idx (entity_type, changes #> '{_parent_id,new}'),
+  // SQL-only in migration 20261125120000_data_layer_scale_indexes.
 }
 
 model external_sync_log {
@@ -3348,6 +3369,8 @@ model invoice_schedule {
   memo_template     String?
   next_invoice_at   DateTime?
   last_invoiced_at  DateTime?
+  last_failure_at      DateTime?
+  last_failure_message String?
   is_active         Boolean                        @default(true)
   created_at        DateTime                       @default(now())
   updated_at        DateTime                       @updatedAt
@@ -3404,6 +3427,8 @@ model invoice {
   qb_sync_status           qb_sync_status @default(not_synced)
   qb_tax_amount            Decimal?       @db.Decimal(10, 2) // QuickBooks' TotalTax read back at last push
   account_id               String         @default("")
+  qb_diverged_at           DateTime?      // set when this app and QuickBooks disagree in a way a re-push cannot fix
+  qb_diverged_reason       String?        // refund_not_in_qb | qb_payment_delete_failed | qb_payment_overapplied
 
   version             Int      @default(1)
   previous_invoice_id String?  @unique
@@ -3438,6 +3463,8 @@ model invoice {
   @@index([organization_id, issue_date])
   @@index([adjusts_invoice_id])
   @@index([tax_resolution_id])
+  @@index([organization_id, qb_diverged_at])
+  @@index([organization_id, status])
   @@unique([organization_id, invoice_number])
   @@unique([account_id, qb_invoice_id])
   @@unique([account_id, qb_credit_memo_id])
@@ -3505,13 +3532,13 @@ model invoice_payment {
   recorded_by_tech_id       String?
   recorded_by_tech          technician? @relation(fields: [recorded_by_tech_id], references: [id], onDelete: SetNull)
   created_at                DateTime    @default(now())
-  qb_payment_id             String?     // uniqueness via @@unique([account_id, qb_payment_id])
+  qb_payment_id             String?     // one QB payment applied to several invoices is one row per invoice: @@unique([account_id, qb_payment_id, invoice_id])
   account_id                String      @default("")
 
   @@index([invoice_id])
   @@index([paid_at])
   @@index([recorded_by_tech_id])
-  @@unique([account_id, qb_payment_id])
+  @@unique([account_id, qb_payment_id, invoice_id])
 }
 
 model invoice_note {

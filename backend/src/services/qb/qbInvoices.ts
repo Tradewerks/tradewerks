@@ -5,7 +5,7 @@ import { Prisma } from "../../../generated/prisma/client.js";
 import { qbQueryAll } from "./qbQuery.js";
 import { qbFetch, getOrgRealmId, isQBConnected } from "../quickbooksService.js";
 import { log } from "../appLogger.js";
-import { findOrCreateQBCustomer } from "./qbCustomers.js";
+import { ensureQBCustomerForClient } from "./qbCustomers.js";
 import { ErrorCodes, httpError } from "../../types/responses.js";
 import { getQBTaxPrefs } from "./qbTax.js";
 import {
@@ -15,6 +15,8 @@ import {
 	type TaxableItemRef,
 } from "./qbTaxableItem.js";
 import { isCreditAdjustment, pushCreditMemo } from "./qbCreditMemos.js";
+import { notifyQbProblem } from "./qbNotify.js";
+import { flagRefundsMissingFromQb, markQbDiverged } from "./qbDivergence.js";
 import {
 	buildInvoicePayload,
 	classifyTaxReadback,
@@ -399,18 +401,13 @@ export async function resolveQBCustomerId(
 	orgId: string,
 	accountId: string,
 ): Promise<string> {
-	const existingQBId = invoice.client.client_external_mapping?.[0]?.external_id ?? null;
-	const customerId = existingQBId ?? (await findOrCreateQBCustomer(orgId, invoice.client.name));
-
-	// Cache the QB customer ID so this client is excluded from the import dropdown
-	if (!existingQBId) {
-		await getScopedDb(orgId).client_external_mapping.upsert({
-			where: { provider_account_id_external_id: { provider: "quickbooks", account_id: accountId, external_id: customerId } },
-			create: { client_id: invoice.client_id, provider: "quickbooks", external_id: customerId, account_id: accountId },
-			update: {},
-		}).catch(() => {});
-	}
-	return customerId;
+	const existingQBId = invoice.client.client_external_mapping?.[0]?.external_id;
+	if (existingQBId) return existingQBId;
+	return ensureQBCustomerForClient(
+		orgId,
+		{ id: invoice.client_id, name: invoice.client.name },
+		accountId,
+	);
 }
 
 /** Non-AST only. Rewrites `lines` to NON when nothing is taxed. */
@@ -595,6 +592,11 @@ async function doPushInvoice(
 		},
 	});
 	if (readback.mismatch) logTaxMismatch(invoiceId, orgId, invoice.tax_amount, readback.qbTaxAmount);
+	// Only on arrival: a refund recorded while the invoice was already here was
+	// flagged then, and may since have been reconciled.
+	if (!(invoice.qb_invoice_id && invoice.account_id === accountId)) {
+		await flagRefundsMissingFromQb(invoiceId, orgId);
+	}
 	return {
 		// Unlike the readback, a missing TotalTax is not 0 here: an adopter would bill $0 tax.
 		qbTaxCents: qbTotalTaxCents(qbTotalTax),
@@ -671,27 +673,69 @@ export async function mirrorInvoiceVoidToQuickBooks(
 ): Promise<void> {
 	// Never synced, so there is nothing in QuickBooks to void.
 	if (!qbInvoiceId && !qbCreditMemo) return;
-	if (!(await isModuleOn(orgId, "quickbooks"))) return;
 	try {
-		if (!(await isQBConnected(orgId))) return;
+		const reachable =
+			(await isModuleOn(orgId, "quickbooks")) && (await isQBConnected(orgId));
+		if (!reachable) {
+			// markQbDiverged ignores an id from another QuickBooks company.
+			if (!qbCreditMemo) await markQbDiverged(invoiceId, orgId, "void_not_in_qb");
+			return;
+		}
 		if (qbCreditMemo) await deleteQBCreditMemo(orgId, invoiceId, qbCreditMemo);
 		else await voidQBInvoice(orgId, qbInvoiceId as string);
 	} catch (err) {
 		log.error({ err, invoiceId, orgId }, "QuickBooks void failed");
-		await markQbSyncFailed(invoiceId, orgId);
+		// A void is never pushed by Retry sync and the unsynced list hides void
+		// invoices, so only a divergence reaches a person. A credit memo has no
+		// qb_invoice_id to diverge on and keeps the sync-failed mark.
+		if (qbCreditMemo) await markQbSyncFailed(invoiceId, orgId, "void_failed");
+		else await markQbDiverged(invoiceId, orgId, "void_not_in_qb");
 	}
 }
 
-/** Never rejects. */
-export async function markQbSyncFailed(invoiceId: string, organizationId: string): Promise<void> {
-	await getScopedDb(organizationId)
-		.invoice.updateMany({ where: { id: invoiceId }, data: { qb_sync_status: "failed" } })
-		.catch((markErr: unknown) =>
-			log.error(
-				{ err: markErr, invoiceId, organizationId },
-				"Could not mark the invoice's QuickBooks sync as failed",
-			),
+/**
+ * Never rejects. True only on the transition into failed, so a repeat of the
+ * same failure does not notify dispatchers again.
+ */
+export async function markQbSyncFailed(
+	invoiceId: string,
+	organizationId: string,
+	kind: "push_failed" | "payment_push_failed" | "void_failed" = "push_failed",
+): Promise<boolean> {
+	const sdb = getScopedDb(organizationId);
+	let count: number;
+	try {
+		({ count } = await sdb.invoice.updateMany({
+			where: { id: invoiceId, qb_sync_status: { not: "failed" } },
+			data: { qb_sync_status: "failed" },
+		}));
+	} catch (markErr) {
+		log.error(
+			{ err: markErr, invoiceId, organizationId },
+			"Could not mark the invoice's QuickBooks sync as failed",
 		);
+		return false;
+	}
+	if (count === 0) return false;
+	try {
+		const invoice = await sdb.invoice.findFirst({
+			where: { id: invoiceId },
+			select: { invoice_number: true },
+		});
+		if (invoice) {
+			await notifyQbProblem(
+				organizationId,
+				{ id: invoiceId, invoice_number: invoice.invoice_number },
+				kind,
+			);
+		}
+	} catch (err) {
+		log.error(
+			{ err, invoiceId, organizationId },
+			"Invoice marked QuickBooks-failed but dispatchers were not notified",
+		);
+	}
+	return true;
 }
 
 /** Fire-and-forget: a QuickBooks failure must never fail the local write that triggered it. */

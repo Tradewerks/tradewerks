@@ -5,6 +5,8 @@ import { httpError, ErrorCodes } from "../types/responses.js";
 import { isDifferentCompany, notifyTaxCodeNeeds } from "./qb/qbConnectTaxGuard.js";
 import { signQbOAuthState, verifyQbOAuthState } from "./qb/qbOAuthState.js";
 import { log } from "./appLogger.js";
+import { QbHttpError } from "./qb/qbHttpError.js";
+import { notifyQbDisconnected } from "./qb/qbNotify.js";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 
 // ============================================================================
@@ -107,15 +109,18 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 
 	}catch (err) {
 		if (isAuthGrantExpired(err)) {
-			// Refresh token is invalid — clear tokens so status returns disconnected
-			await sdb.organization.update({
-				where: { id: orgId },
+			// Refresh token is invalid — clear tokens so status returns disconnected.
+			// Conditional on the token that failed: a reconnect that landed meanwhile
+			// is kept, and only the one caller that clears it notifies.
+			const { count } = await sdb.organization.updateMany({
+				where: { id: orgId, qb_refresh_token: org.qb_refresh_token },
 				data: {
 					qb_access_token: null,
 					qb_refresh_token: null,
 					qb_token_expires_at: null,
 				},
 			});
+			if (count > 0) await notifyQbDisconnected(orgId);
 			throw new Error("QuickBooks authorization expired. Please reconnect.");
 		}
 		throw httpError(503, ErrorCodes.VALIDATION_ERROR, "QuickBooks temporarily unavailable, please retry.");
@@ -242,10 +247,16 @@ export async function qbFetch(
 	method: string,
 	path: string,
 	body?: unknown,
+	opts?: { requestId?: string },
 ): Promise<unknown> {
 	const { accessToken, realmId } = await getValidToken(orgId);
 	const sep = path.includes("?") ? "&" : "?";
-	const url = `${QB_BASE}/v3/company/${realmId}${path}${sep}minorversion=75`;
+	let url = `${QB_BASE}/v3/company/${realmId}${path}${sep}minorversion=75`;
+	// QB caches the response per requestid, so a retried write returns the first result instead of
+	// creating a duplicate. Reads are already idempotent.
+	if (opts?.requestId && method.toUpperCase() !== "GET") {
+		url += `&requestid=${encodeURIComponent(opts.requestId)}`;
+	}
 
 	const res = await fetch(url, {
 		method,
@@ -259,7 +270,7 @@ export async function qbFetch(
 
 	if (!res.ok) {
 		const text = await res.text();
-		throw new Error(`QB ${method} ${path} → ${res.status}: ${text}`);
+		throw new QbHttpError(method, path, res.status, text);
 	}
 
 	return res.json();

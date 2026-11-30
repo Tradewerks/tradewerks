@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { PLAN_TRANSITIONS } from "../lib/recurringPlanState.js";
 import { getScopedDb, type UserContext } from "../lib/context.js";
 import { fillCoords } from "../lib/geocode.js";
 import { db } from "../db.js";
@@ -59,6 +60,10 @@ import {
 	keptFamily,
 } from "../lib/addressTaxChoice.js";
 import { assertTaxGroupsInOrg, findForeignTaxGroupIds } from "../lib/taxHelpers.js";
+import { jobAssignedWhere, noteAssignedWhere, visitAssignedWhere } from "../lib/assignedScope.js";
+import { type ListSpec, type ParsedList } from "../lib/listQuery.js";
+import { andOfOrs, containsInsensitive, enumListParam, singleParam } from "../lib/listSearch.js";
+import { job_status as JobStatus, priority as Priority } from "../../generated/prisma/enums.js";
 import {
 	dropClientTaxTotals,
 	getEffectiveTaxMode,
@@ -86,7 +91,7 @@ async function recomputeJobIfServerTaxed(
 }
 
 // Helper functions to check if the tech is assigned to related job or visit
-const onVisit = (techId: string) => ({ visit_techs: { some: { tech_id: techId }}});
+const onVisit = visitAssignedWhere;
 
 export async function techOnJob(orgId: string, techId: string, jobId: string) {
 	const job = await getScopedDb(orgId).job.findFirst({
@@ -122,13 +127,17 @@ export async function techOnNote(orgId: string, techId: string, noteId: string) 
 // JOB CRUD
 // ============================================================================
 
-// With techId, only jobs that tech is on a visit of.
-export const getAllJobs = async (organizationId: string, techId?: string) => {
+// With techId, only jobs that tech is on a visit of, carrying only that tech's
+// visits: a teammate's visit on the same job brings its own line items.
+export const getAllJobs = async (organizationId: string, techId?: string, clientId?: string) => {
 	const now = new Date();
 	const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
 	const sdb = getScopedDb(organizationId);
 	return await sdb.job.findMany({
-		where: techId ? { visits: { some: onVisit(techId) } } : undefined,
+		where: {
+			...(techId ? jobAssignedWhere(techId) : {}),
+			...(clientId ? { client_id: clientId } : {}),
+		},
 		include: {
 			client: {
 				select: {
@@ -152,6 +161,7 @@ export const getAllJobs = async (organizationId: string, techId?: string) => {
 				},
 			},
 			visits: {
+				where: techId ? visitAssignedWhere(techId) : undefined,
 				include: {
 					visit_techs: {
 						include: {
@@ -204,10 +214,146 @@ export const getAllJobs = async (organizationId: string, techId?: string) => {
 	});
 };
 
-export const getJobById = async (id: string, organizationId: string) => {
+export const JOB_LIST_SPEC = {
+	sortable: [
+		"created_at",
+		"job_number",
+		"name",
+		"status",
+		"priority",
+		"client",
+		"total",
+	] as const,
+	defaultSort: "created_at" as const,
+	defaultDir: "desc" as const,
+	statuses: Object.values(JobStatus),
+} satisfies ListSpec<string, JobStatus>;
+
+type JobListQuery = ParsedList<(typeof JOB_LIST_SPEC.sortable)[number], JobStatus>;
+
+// Beyond the shared contract: the Jobs page also filters by priority and client;
+// the pickers narrow to one client or to jobs no project owns; view=templates is
+// the recurring containers; explicitSort tells us whether the caller chose a sort.
+export const parseJobListExtras = (query: Request["query"]) => ({
+	priority: enumListParam(query, "priority", Object.values(Priority)),
+	client_id: singleParam(query, "client_id"),
+	unattached: singleParam(query, "unattached") === "true",
+	templates: singleParam(query, "view") === "templates",
+	explicitSort: singleParam(query, "sort") !== undefined,
+});
+
+const JOB_LIST_SELECT = (techId?: string) =>
+	({
+		id: true,
+		job_number: true,
+		name: true,
+		status: true,
+		priority: true,
+		// The table's Property column and the Total column.
+		address: true,
+		client_id: true,
+		recurring_plan_id: true,
+		estimated_total: true,
+		actual_total: true,
+		created_at: true,
+		completed_at: true,
+		client: { select: { id: true, name: true } },
+		project: { select: { id: true, project_number: true, name: true } },
+		// Counts only the caller's own visits when assigned-only, like the visits list below.
+		_count: {
+			select: { visits: techId ? { where: visitAssignedWhere(techId) } : true },
+		},
+		// The next open visit, one row: the Schedule column. An assigned-only caller
+		// sees their own visits, as in the unpaged list.
+		visits: {
+			where: {
+				status: { in: ["Scheduled", "InProgress"] },
+				...(techId ? visitAssignedWhere(techId) : {}),
+			},
+			orderBy: { scheduled_start_at: "asc" },
+			take: 1,
+			select: { id: true, scheduled_start_at: true, status: true },
+		},
+	}) satisfies Prisma.jobSelect;
+
+// No chosen sort: by status, newest first. The page used to order by next visit, but
+// that has no column to sort on.
+const jobOrderBy = (
+	parsed: JobListQuery,
+	explicitSort: boolean,
+): Prisma.jobOrderByWithRelationInput[] => {
+	if (!explicitSort) return [{ status: "asc" }, { created_at: "desc" }, { id: "asc" }];
+	const primary: Prisma.jobOrderByWithRelationInput =
+		parsed.sort === "client"
+			? { client: { name: parsed.dir } }
+			: parsed.sort === "total"
+				? { estimated_total: { sort: parsed.dir, nulls: "last" } }
+				: { [parsed.sort]: parsed.dir };
+	// id breaks ties so a page boundary never repeats or drops a row.
+	return [primary, { id: "asc" }];
+};
+
+export const getJobsPage = async (
+	organizationId: string,
+	parsed: JobListQuery,
+	extras: ReturnType<typeof parseJobListExtras>,
+	techId?: string,
+) => {
+	const sdb = getScopedDb(organizationId);
+	// One AND list: the word clauses must not replace the scope and date ones.
+	const wordClauses = andOfOrs<Prisma.jobWhereInput>(parsed.q, (term) => [
+		{ job_number: containsInsensitive(term) },
+		{ name: containsInsensitive(term) },
+		{ client: { name: containsInsensitive(term) } },
+		{ address: containsInsensitive(term) },
+	]);
+	const where: Prisma.jobWhereInput = {
+		AND: [
+			...(techId ? [jobAssignedWhere(techId)] : []),
+			// Jobs with a visit running inside [from, to).
+			...(parsed.from || parsed.to
+				? [
+						{
+							visits: {
+								some: {
+									// A cancelled visit is not work in the range; an assigned-only caller
+									// only counts their own visits.
+									status: { not: "Cancelled" as const },
+									...(techId ? visitAssignedWhere(techId) : {}),
+									...(parsed.to && { scheduled_start_at: { lt: parsed.to } }),
+									...(parsed.from && { scheduled_end_at: { gt: parsed.from } }),
+								},
+							},
+						},
+					]
+				: []),
+			...(wordClauses?.AND ?? []),
+		],
+		...(parsed.status && { status: { in: parsed.status } }),
+		...(extras.priority && { priority: { in: extras.priority } }),
+		...(extras.client_id && { client_id: extras.client_id }),
+		...(extras.unattached && { project_id: null }),
+		...(extras.templates && { recurring_plan_id: { not: null } }),
+	};
+	const [rows, total] = await Promise.all([
+		sdb.job.findMany({
+			where,
+			select: JOB_LIST_SELECT(techId),
+			orderBy: jobOrderBy(parsed, extras.explicitSort),
+			skip: parsed.skip,
+			take: parsed.take,
+		}),
+		sdb.job.count({ where }),
+	]);
+	return { rows, total };
+};
+
+// With techId: null unless that tech is on the job, and only their visits and
+// the notes they could open (techOnNote's rule).
+export const getJobById = async (id: string, organizationId: string, techId?: string) => {
 	const sdb = getScopedDb(organizationId);
 	return await sdb.job.findFirst({
-		where: { id },
+		where: { id, ...(techId ? jobAssignedWhere(techId) : {}) },
 		include: {
 			client: {
 				select: {
@@ -257,6 +403,7 @@ export const getJobById = async (id: string, organizationId: string) => {
 				},
 			},
 			visits: {
+				where: techId ? visitAssignedWhere(techId) : undefined,
 				include: {
 					visit_techs: {
 						include: {
@@ -293,6 +440,7 @@ export const getJobById = async (id: string, organizationId: string) => {
 				},
 			},
 			notes: {
+				where: techId ? noteAssignedWhere(techId) : undefined,
 				include: {
 					creator_tech: {
 						select: { id: true, name: true, email: true },
@@ -321,10 +469,10 @@ export const getJobById = async (id: string, organizationId: string) => {
 	});
 };
 
-export const getJobsByClientId = async (clientId: string, organizationId: string) => {
+export const getJobsByClientId = async (clientId: string, organizationId: string, techId?: string) => {
 	const sdb = getScopedDb(organizationId);
 	return await sdb.job.findMany({
-		where: { client_id: clientId },
+		where: { client_id: clientId, ...(techId ? jobAssignedWhere(techId) : {}) },
 		include: {
 			client: true,
 			request: {
@@ -342,6 +490,7 @@ export const getJobsByClientId = async (clientId: string, organizationId: string
 				},
 			},
 			visits: {
+				where: techId ? visitAssignedWhere(techId) : undefined,
 				include: {
 					visit_techs: {
 						include: {
@@ -1471,8 +1620,8 @@ export const cancelJob = async (
 		if (!job) return { err: "Job not found", code: "NOT_FOUND" };
 		if (job.status === "Cancelled") return { err: JOB_ALREADY_CANCELLED, code: "WRONG_STATE" };
 		if (job.status === "Completed") return { err: JOB_COMPLETE, code: "WRONG_STATE" };
-		// The plan would just generate new visits onto a cancelled job.
-		if (job.recurring_plan?.status === "Active")
+		// A plan that can still resume or renew would generate visits onto a cancelled job.
+		if (job.recurring_plan && PLAN_TRANSITIONS[job.recurring_plan.status].length > 0)
 			return { err: "Cancel the recurring plan instead.", code: "WRONG_STATE" };
 
 		const now = new Date();

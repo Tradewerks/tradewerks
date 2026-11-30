@@ -7,7 +7,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const { mockDb } = vi.hoisted(() => {
 	const $extends = vi.fn();
 	const mockDb = {
-		invoice: { findFirst: vi.fn(), update: vi.fn() },
+		invoice: {
+			findFirst: vi.fn(),
+			update: vi.fn(),
+			updateMany: vi.fn(async () => ({ count: 1 })),
+		},
 		invoice_payment: {
 			create: vi.fn(),
 			findMany: vi.fn(),
@@ -46,7 +50,9 @@ vi.mock("../../services/appLogger.js", () => ({
 	log: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
 
+import { Prisma } from "../../../generated/prisma/client.js";
 import { db } from "../../db.js";
+import { getOrgRealmId } from "../../services/quickbooksService.js";
 import { insertInvoicePayment, recordRefund } from "../invoicesController.js";
 import { createRefundSchema } from "../../lib/validate/invoices.js";
 
@@ -239,6 +245,40 @@ describe("recordRefund", () => {
 	});
 });
 
+describe("recordRefund in cents", () => {
+	beforeEach(() => vi.clearAllMocks());
+
+	it("recordRefund allows refunding exactly 0.30 of 0.10 + 0.20 paid", async () => {
+		mockFn(db.invoice.findFirst).mockResolvedValue({
+			id: "inv1",
+			status: "Paid",
+			total: new Prisma.Decimal("0.30"),
+			organization_id: "org1",
+			invoice_number: "INV-1039",
+			adjusts_invoice_id: null,
+		});
+		mockFn(db.invoice_payment.aggregate).mockResolvedValue({
+			_sum: { amount: new Prisma.Decimal("0.30") },
+		});
+		mockFn(db.invoice_payment.create).mockResolvedValue({ id: "pay3", amount: -0.3 });
+		mockFn(db.invoice_payment.findMany).mockResolvedValue([
+			{ amount: new Prisma.Decimal("0.10"), paid_at: new Date() },
+			{ amount: new Prisma.Decimal("0.20"), paid_at: new Date() },
+			{ amount: new Prisma.Decimal("-0.30"), paid_at: new Date() },
+		]);
+
+		// A client that summed 0.10 + 0.20 in floats sends 0.30000000000000004;
+		// it is still exactly 30 cents and must not read as more than was paid.
+		const result = await recordRefund("inv1", { amount: 0.1 + 0.2, reason: "refund" }, "org1", {
+			dispatcherId: "d1",
+		});
+
+		expect(result.err).toBe("");
+		const created = mockFn(db.invoice_payment.create).mock.calls[0][0].data;
+		expect(created.amount).toBe(-0.3);
+	});
+});
+
 // Payments stay allowed while a dispute is open (D7). resolveDispute takes this
 // same lock, so a payment racing a Repeal serializes instead of both passing a
 // money check made against stale rows (DW-08).
@@ -285,5 +325,120 @@ describe("insertInvoicePayment", () => {
 			/SELECT id FROM invoice WHERE id = \? AND organization_id = \? FOR UPDATE/,
 		);
 		expect(values).toEqual(["inv1", "org1"]);
+	});
+
+	it("insertInvoicePayment accepts an exact payoff of 2.20 on a 3.30 invoice with 1.10 already paid", async () => {
+		mockFn(db.invoice.findFirst).mockResolvedValue({
+			id: "inv1",
+			status: "PartiallyPaid",
+			total: new Prisma.Decimal("3.30"),
+			invoice_number: "INV-1039",
+			adjusts_invoice_id: null,
+			sent_at: new Date(),
+			viewed_at: null,
+		});
+		mockFn(db.invoice_payment.aggregate).mockResolvedValue({
+			_sum: { amount: new Prisma.Decimal("1.10") },
+		});
+		mockFn(db.invoice_payment.create).mockResolvedValue({ id: "pay2" });
+		mockFn(db.invoice_payment.findMany).mockResolvedValue([
+			{ amount: new Prisma.Decimal("1.10"), paid_at: new Date() },
+			{ amount: new Prisma.Decimal("2.20"), paid_at: new Date() },
+		]);
+
+		const result = await insertInvoicePayment("inv1", { amount: 2.2 }, "org1", {
+			dispatcherId: "d1",
+		});
+
+		expect(result.err).toBe("");
+		expect(mockFn(db.invoice_payment.create).mock.calls[0][0].data.amount).toBe(2.2);
+		const update = mockFn(db.invoice.update).mock.calls[0][0].data;
+		expect(update.status).toBe("Paid");
+		expect(update.balance_due).toBe(0);
+	});
+
+	it("insertInvoicePayment refuses one cent over the balance", async () => {
+		mockFn(db.invoice.findFirst).mockResolvedValue({
+			id: "inv1",
+			status: "PartiallyPaid",
+			total: new Prisma.Decimal("3.30"),
+			invoice_number: "INV-1039",
+			adjusts_invoice_id: null,
+		});
+		mockFn(db.invoice_payment.aggregate).mockResolvedValue({
+			_sum: { amount: new Prisma.Decimal("1.10") },
+		});
+
+		const result = await insertInvoicePayment("inv1", { amount: 2.21 }, "org1", {
+			dispatcherId: "d1",
+		});
+
+		expect(result.err).toBe("Payment would exceed invoice total");
+		expect(db.invoice_payment.create).not.toHaveBeenCalled();
+	});
+});
+
+// Refunds stay out of QuickBooks (Decision 1), so a refund on a pushed invoice
+// leaves the two books disagreeing until someone reconciles it by hand.
+describe("recordRefund QuickBooks divergence", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockFn(getOrgRealmId).mockResolvedValue("realm1");
+		mockFn(db.invoice_payment.aggregate).mockResolvedValue({ _sum: { amount: 500 } });
+		mockFn(db.invoice_payment.create).mockResolvedValue({ id: "pay2", amount: -200 });
+		mockFn(db.invoice_payment.findMany).mockResolvedValue([{ amount: 500 }, { amount: -200 }]);
+	});
+
+	it("a refund on a QB-synced invoice marks it diverged with refund_not_in_qb", async () => {
+		const order: string[] = [];
+		mockFn(db.$transaction).mockImplementationOnce(async (fn: (tx: unknown) => unknown) => {
+			const out = await fn(mockDb);
+			order.push("commit");
+			return out;
+		});
+		mockFn(db.invoice.updateMany).mockImplementationOnce(async () => {
+			order.push("mark");
+			return { count: 1 };
+		});
+		mockFn(db.invoice.findFirst).mockResolvedValue({
+			id: "inv1",
+			status: "Paid",
+			total: 500,
+			organization_id: "org1",
+			invoice_number: "INV-1039",
+			qb_invoice_id: "158",
+			account_id: "realm1",
+		});
+
+		const result = await recordRefund("inv1", { amount: 200, reason: "goodwill" }, "org1", {
+			dispatcherId: "d1",
+		});
+
+		expect(result.err).toBe("");
+		expect(db.invoice.updateMany).toHaveBeenCalledWith({
+			where: expect.objectContaining({ id: "inv1", qb_diverged_at: null }),
+			data: { qb_diverged_at: expect.any(Date), qb_diverged_reason: "refund_not_in_qb" },
+		});
+		// Flagged after the refund commits, not inside its transaction.
+		expect(order).toEqual(["commit", "mark"]);
+	});
+
+	it("a refund on an invoice never pushed to QB does not mark it", async () => {
+		mockFn(db.invoice.findFirst).mockResolvedValue({
+			id: "inv1",
+			status: "Paid",
+			total: 500,
+			organization_id: "org1",
+			invoice_number: "INV-1039",
+			qb_invoice_id: null,
+			account_id: "",
+		});
+
+		const result = await recordRefund("inv1", { amount: 200, reason: "goodwill" }, "org1", {
+			dispatcherId: "d1",
+		});
+
+		expect(result.err).toBe("");
+		expect(db.invoice.updateMany).not.toHaveBeenCalled();
 	});
 });

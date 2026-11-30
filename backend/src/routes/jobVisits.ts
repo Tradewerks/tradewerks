@@ -10,11 +10,21 @@ import { getUserContext } from '../lib/context.js';
 import { REFUSAL_STATUS } from '../lib/refusalStatus.js';
 import { requirePermission, requireAnyPermission, hasPermission } from '../lib/requirePermissions.js';
 import { requireAssigned } from '../lib/requireAssigned.js';
+import { assignedTechId } from '../lib/assignedScope.js';
+import { visit_status } from "../../generated/prisma/client.js";
+import type { ListSpec } from "../lib/listQuery.js";
+import { singleParam } from "../lib/listSearch.js";
+import { ListQueryError, markLegacyList, parseListQuery, sendList, sendListError } from '../lib/listQuery.js';
 import {
     getAllJobVisits,
+    listJobVisits,
     getMyJobsForPurchase,
     getJobVisitById,
     getJobVisitsByDateRange,
+    getBoardVisits,
+    getAssignedVisits,
+    getAssignedPastVisits,
+    defaultAssignedWindow,
     insertJobVisit,
     updateJobVisit,
     assignTechniciansToVisit,
@@ -55,19 +65,50 @@ const sendTransitionResult = (
     return res.status(status).json(createErrorResponse(code, result.err));
 };
 
+const VISIT_LIST_SPEC = {
+    sortable: ["scheduled_start_at", "status"] as const,
+    defaultSort: "scheduled_start_at" as const,
+    defaultDir: "asc" as const,
+    statuses: Object.values(visit_status),
+} satisfies ListSpec<"scheduled_start_at" | "status", visit_status>;
+
 const router = Router();
 
 const assignedVisit = requireAssigned("visit", ["edit_jobs"], "id");
 
 // Caller's id when they may only see visits they're assigned to; undefined means every visit.
-const ownVisitsOnly = (req: Request) =>
-    hasPermission(req, "view_jobs") || hasPermission(req, "view_visits") ? undefined : (req.user!.uid as string);
+const ownVisitsOnly = (req: Request) => assignedTechId(req);
 
 router.get("/", requireAnyPermission("view_jobs", "view_visits", "view_assigned_jobs"), async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
-        const visits = await getAllJobVisits(orgId, { techId: ownVisitsOnly(req) });
-        res.json(createSuccessResponse(visits, { count: visits.length }));
+        let parsed;
+        let clientId: string | undefined;
+        try {
+            parsed = parseListQuery(req.query, VISIT_LIST_SPEC);
+            // client_id is the list convention; clientId stays for existing callers.
+            if (parsed.paged) {
+                clientId = singleParam(req.query, "client_id") ?? singleParam(req.query, "clientId");
+            }
+        } catch (err) {
+            if (sendListError(res, err)) return;
+            throw err;
+        }
+        if (!parsed.paged) {
+            // Legacy calls are never validated: stray or repeated params are ignored, not a 400.
+            const raw = [req.query.client_id, req.query.clientId].flat().find(
+                (v): v is string => typeof v === "string" && v.trim() !== "",
+            );
+            clientId = raw?.trim();
+            markLegacyList(res);
+            const visits = await getAllJobVisits(orgId, { clientId, techId: ownVisitsOnly(req) });
+            return res.json(createSuccessResponse(visits, { count: visits.length }));
+        }
+        const { rows, total } = await listJobVisits(orgId, parsed, {
+            clientId,
+            techId: ownVisitsOnly(req),
+        });
+        sendList(res, parsed, rows, total);
     } catch (err) {
         next(err);
     }
@@ -96,11 +137,125 @@ router.get("/recent-status-events", requireAnyPermission("view_jobs", "view_visi
     }
 });
 
-router.get("/:id", requireAnyPermission("view_jobs", "view_visits", "view_assigned_jobs"), requireAssigned("visit", ["view_jobs", "view_visits"], "id"), async (req, res, next) => {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BOARD_MAX_SPAN_DAYS = 62;
+const boardQuerySchema = z
+    .object({
+        from: z.coerce.date(),
+        to: z.coerce.date(),
+        techId: z.string().uuid().optional(),
+        includeUnscheduled: z.enum(["0", "1", "true", "false"]).optional(),
+    })
+    .refine((q) => q.to > q.from, { message: "to must be after from" })
+    .refine((q) => q.to.getTime() - q.from.getTime() <= BOARD_MAX_SPAN_DAYS * DAY_MS, {
+        message: `Range can span at most ${BOARD_MAX_SPAN_DAYS} days`,
+    });
+
+// Above "/:id" for the same reason as "/mine".
+router.get("/board", requireAnyPermission("view_jobs", "view_visits", "view_assigned_jobs"), async (req, res, next) => {
+    try {
+        const parsed = boardQuerySchema.safeParse(req.query);
+        if (!parsed.success) {
+            return res.status(400).json(
+                createErrorResponse(ErrorCodes.INVALID_INPUT, parsed.error.issues.map((i) => i.message).join(", ")),
+            );
+        }
+        const { from, to, techId, includeUnscheduled } = parsed.data;
+        const orgId = req.user!.organization_id as string;
+        const result = await getBoardVisits(orgId, {
+            from,
+            to,
+            techId,
+            assignedTechId: ownVisitsOnly(req),
+            includeUnscheduled: includeUnscheduled === "1" || includeUnscheduled === "true",
+            // The rail lists jobs, not visits, so it needs what GET /jobs needs.
+            canListJobs: hasPermission(req, "view_jobs"),
+        });
+        res.json(createSuccessResponse(result, { count: result.visits.length }));
+    } catch (err) {
+        next(err);
+    }
+});
+
+const assignedQuerySchema = z
+    .object({ from: z.coerce.date(), to: z.coerce.date() })
+    .refine((q) => q.to > q.from, { message: "to must be after from" })
+    .refine((q) => q.to.getTime() - q.from.getTime() <= BOARD_MAX_SPAN_DAYS * DAY_MS, {
+        message: `Range can span at most ${BOARD_MAX_SPAN_DAYS} days`,
+    });
+
+// Past history's order is fixed (newest first, id tiebreak): any other `sort` is
+// refused by the spec, and `dir` other than desc is refused rather than ignored.
+const PAST_SPEC = {
+    sortable: ["scheduled_start_at"] as const,
+    defaultSort: "scheduled_start_at" as const,
+    defaultDir: "desc" as const,
+    defaultLimit: 20,
+};
+
+// The technician phone's list. Above "/:id" like "/mine", and keyed to the
+// caller's own token for the same reason: any techId in the query is ignored.
+router.get("/assigned", requireAnyPermission("view_jobs", "view_visits", "view_assigned_jobs"), async (req, res, next) => {
+    try {
+        const orgId = req.user!.organization_id as string;
+        if (req.query.scope !== undefined) {
+            if (req.query.scope !== "past") {
+                return res.status(400).json(
+                    createErrorResponse(ErrorCodes.INVALID_INPUT, "scope must be past", null, "scope"),
+                );
+            }
+            let parsed;
+            try {
+                parsed = parseListQuery(req.query, PAST_SPEC);
+                if (parsed.dir !== "desc") throw new ListQueryError("dir", "dir must be desc");
+            } catch (err) {
+                if (sendListError(res, err)) return;
+                throw err;
+            }
+            const { rows, total } = await getAssignedPastVisits(orgId, req.user!.uid as string, parsed);
+            // Always paged: this mode is new, so there is no legacy array shape to keep.
+            return sendList(res, { ...parsed, paged: true }, rows, total);
+        }
+        let range: { from: Date; to: Date };
+        if (req.query.from === undefined && req.query.to === undefined) {
+            range = await defaultAssignedWindow(orgId);
+        } else {
+            const parsed = assignedQuerySchema.safeParse(req.query);
+            if (!parsed.success) {
+                return res.status(400).json(
+                    createErrorResponse(ErrorCodes.INVALID_INPUT, parsed.error.issues.map((i) => i.message).join(", ")),
+                );
+            }
+            range = parsed.data;
+        }
+        const visits = await getAssignedVisits(orgId, req.user!.uid as string, {
+            ...range,
+            // The Available tab: only callers who can accept a visit see the pool; own=1
+            // (dashboard, map, mileage) skips that query.
+            withClaimable:
+                req.query.own !== "1" &&
+                (hasPermission(req, "edit_jobs") || hasPermission(req, "update_visit_status")),
+        });
+        res.json(createSuccessResponse(visits, { count: visits.length }));
+    } catch (err) {
+        next(err);
+    }
+});
+
+router.get("/:id", requireAnyPermission("view_jobs", "view_visits", "view_assigned_jobs"), async (req, res, next) => {
     try {
         const id = req.params.id as string;
         const orgId = req.user!.organization_id as string;
-        const visit = await getJobVisitById(id, orgId);
+        const techId = assignedTechId(req);
+        const visit = await getJobVisitById(
+            id,
+            orgId,
+            techId ? {
+                techId,
+                // The Available tab's Details button opens a visit before it is claimed.
+                withClaimable: hasPermission(req, "edit_jobs") || hasPermission(req, "update_visit_status"),
+            } : undefined,
+        );
 
         if (!visit) {
             return res

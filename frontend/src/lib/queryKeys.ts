@@ -28,18 +28,34 @@ const recordKeys = <R extends string>(root: R) => ({
 });
 
 export const qk = {
+	search: {
+		all: ["search"] as const,
+		// Query text and types trail the root so `all` prefix-matches every search.
+		query: (q: string, types?: readonly string[]) => ["search", q, types ?? null] as const,
+	},
 	jobs: recordKeys("jobs"),
 	visits: {
 		all: ["jobVisits"] as const,
 		detail: (id: string) => ["jobVisits", id] as const,
+		list: () => ["jobVisits", "list"] as const,
 		assigned: (range?: { from?: string; to?: string }) =>
 			range
 				? (["jobVisits", "assigned", range] as const)
 				: (["jobVisits", "assigned"] as const),
+		// Own visits only (no claimable pool); under the assigned prefix so the tech
+		// socket's invalidation reaches it.
+		assignedOwn: (range?: { from?: string; to?: string }) =>
+			(["jobVisits", "assigned", { scope: "own", ...range }] as const),
+		assignedPast: (limit: number) => ["jobVisits", "assigned", { scope: "past", limit }] as const,
 	},
 	board: {
 		all: ["board"] as const,
-		range: (from: string, to: string) => ["board", from, to] as const,
+		// The range is the trailing segment so `all` still prefix-matches; the
+		// optional flag keeps the assign page's rail-bearing read a separate entry.
+		range: (from: string, to: string, opts?: { includeUnscheduled?: boolean }) =>
+			opts?.includeUnscheduled
+				? (["board", from, to, { includeUnscheduled: true }] as const)
+				: (["board", from, to] as const),
 	},
 	clients: recordKeys("clients"),
 	requests: recordKeys("requests"),

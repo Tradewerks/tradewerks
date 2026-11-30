@@ -28,6 +28,7 @@ import {
 } from "../services/customerComms/visitEvents.js";
 import { createNotification } from "./notificationsController.js";
 import { emitToOrg } from "../services/socketService.js";
+import { notifyVisitAssigned } from "../services/visitAssignedNotice.js";
 import { recomputeVisitTotals } from "../lib/recomputeDocumentTotals.js";
 import {
 	findForeignInventoryItemIds,
@@ -38,6 +39,10 @@ import {
 } from "../lib/inventory.js";
 import { applyOdometerIncrement, fetchRouteDistanceMiles } from "../lib/vehicleMileage.js";
 import { formatLocalDate, formatLocalTime } from "../lib/formatLocal.js";
+import { visitAssignedWhere, visitClaimableWhere } from "../lib/assignedScope.js";
+import { utcDayRange } from "../lib/dayRange.js";
+import type { ParsedList } from "../lib/listQuery.js";
+import { andOfOrs, containsInsensitive } from "../lib/listSearch.js";
 import {
 	HTTP_TRANSITION_ACTIONS,
 	NEEDS_TECH,
@@ -172,7 +177,7 @@ export const getMyJobsForPurchase = async (organization_id: string, technicianId
 };
 
 // techId limits results to visits that tech is assigned to.
-const assignedTo = (techId?: string) => (techId ? { visit_techs: { some: { tech_id: techId } } } : {});
+const assignedTo = (techId?: string) => (techId ? visitAssignedWhere(techId) : {});
 
 export const getAllJobVisits = async (organization_id: string, filters?: { clientId?: string; limit?: number; sort?: "asc" | "desc"; techId?: string }) => {
 	const sdb = getScopedDb(organization_id);
@@ -211,10 +216,33 @@ export const getAllJobVisits = async (organization_id: string, filters?: { clien
 	});
 };
 
-export const getJobVisitById = async (id: string, organization_id: string) => {
+/**
+ * With techId, null unless the visit is that tech's, so a read can't tell "not
+ * yours" from "doesn't exist". withClaimable also opens a visit they could
+ * accept from the Available tab, as the pool projection only: no quote, prices,
+ * invoices, notes or time.
+ */
+export const getJobVisitById = async (
+	id: string,
+	organization_id: string,
+	scope?: { techId: string; withClaimable?: boolean },
+) => {
 	const sdb = getScopedDb(organization_id);
+	const full = await getFullJobVisit(sdb, id, scope ? visitAssignedWhere(scope.techId) : {});
+	if (full || !scope?.withClaimable) return full;
 	return await sdb.job_visit.findFirst({
-		where: { id: id },
+		where: { id, ...visitClaimableWhere },
+		select: ASSIGNED_VISIT_SELECT,
+	});
+};
+
+const getFullJobVisit = async (
+	sdb: ReturnType<typeof getScopedDb>,
+	id: string,
+	visible: Prisma.job_visitWhereInput,
+) => {
+	return await sdb.job_visit.findFirst({
+		where: { id: id, ...visible },
 		include: {
 			job: {
 				include: {
@@ -291,10 +319,11 @@ export const getJobVisitById = async (id: string, organization_id: string) => {
 	});
 };
 
-export const getJobVisitsByJobId = async (jobId: string, organization_id: string) => {
+// With techId, only that tech's visits on the job: a teammate's carry their own pricing.
+export const getJobVisitsByJobId = async (jobId: string, organization_id: string, techId?: string) => {
 	const sdb = getScopedDb(organization_id);
 	return await sdb.job_visit.findMany({
-		where: { job_id: jobId },
+		where: { job_id: jobId, ...assignedTo(techId) },
 		include: {
 			visit_techs: {
 				include: {
@@ -378,6 +407,304 @@ export const getJobVisitsByTechId = async (techId: string, organization_id: stri
 	});
 };
 
+// Overlap, not "start or end inside": a visit spanning the whole range has
+// neither endpoint inside it. Half-open, so touching edges don't count.
+const overlaps = (from: Date, to: Date) => ({
+	scheduled_start_at: { lt: to },
+	scheduled_end_at: { gt: from },
+});
+
+// Only what the schedule board, week strip, dashboard schedule and assign page read.
+const BOARD_VISIT_SELECT = {
+	id: true,
+	job_id: true,
+	name: true,
+	description: true,
+	status: true,
+	scheduled_start_at: true,
+	scheduled_end_at: true,
+	arrival_constraint: true,
+	finish_constraint: true,
+	arrival_time: true,
+	arrival_window_start: true,
+	arrival_window_end: true,
+	finish_time: true,
+	actual_start_at: true,
+	actual_end_at: true,
+	updated_at: true,
+	_count: { select: { line_items: true } },
+	visit_techs: {
+		select: { tech_id: true, tech: { select: { id: true, name: true } } },
+	},
+	job: {
+		select: {
+			id: true,
+			job_number: true,
+			name: true,
+			description: true,
+			status: true,
+			priority: true,
+			address: true,
+			coords: true,
+			// Marks a plan-generated visit; the plan itself is not sent.
+			recurring_plan_id: true,
+			client: { select: { id: true, name: true } },
+		},
+	},
+} satisfies Prisma.job_visitSelect;
+
+export type VisitListParsed = ParsedList<"scheduled_start_at" | "status", visit_status>;
+
+// One page of the visits list in the board's slim shape. from/to is the board's
+// overlap, so a long visit spanning the range is still listed.
+export const listJobVisits = async (
+	organization_id: string,
+	parsed: VisitListParsed,
+	filters: { clientId?: string; techId?: string },
+) => {
+	const sdb = getScopedDb(organization_id);
+	const where: Prisma.job_visitWhereInput = {
+		AND: [
+			filters.clientId ? { job: { client_id: filters.clientId } } : {},
+			assignedTo(filters.techId),
+			parsed.status ? { status: { in: parsed.status } } : {},
+			parsed.from ? { scheduled_end_at: { gt: parsed.from } } : {},
+			parsed.to ? { scheduled_start_at: { lt: parsed.to } } : {},
+			andOfOrs<Prisma.job_visitWhereInput>(parsed.q, (term) => [
+				{ name: containsInsensitive(term) },
+				{ job: { job_number: containsInsensitive(term) } },
+				{ job: { client: { name: containsInsensitive(term) } } },
+			]) ?? {},
+		],
+	};
+	const [rows, total] = await Promise.all([
+		sdb.job_visit.findMany({
+			where,
+			select: BOARD_VISIT_SELECT,
+			orderBy: [{ [parsed.sort]: parsed.dir }, { id: "asc" }],
+			skip: parsed.skip,
+			take: parsed.take,
+		}),
+		sdb.job_visit.count({ where }),
+	]);
+	return { rows, total };
+};
+
+// What the occurrence cards and popups read: slot times and constraints, the
+// plan's label fields and the job container it is filed under.
+const BOARD_OCCURRENCE_SELECT = {
+	id: true,
+	recurring_plan_id: true,
+	occurrence_start_at: true,
+	occurrence_end_at: true,
+	status: true,
+	arrival_constraint: true,
+	finish_constraint: true,
+	arrival_time: true,
+	arrival_window_start: true,
+	arrival_window_end: true,
+	finish_time: true,
+	job_visit_id: true,
+	recurring_plan: {
+		select: {
+			id: true,
+			name: true,
+			description: true,
+			address: true,
+			priority: true,
+			client: { select: { id: true, name: true } },
+			job_container: { select: { id: true, job_number: true, name: true } },
+		},
+	},
+} satisfies Prisma.recurring_occurrenceSelect;
+
+const UNSCHEDULED_RAIL_LIMIT = 200;
+
+export const getBoardVisits = async (
+	organization_id: string,
+	opts: {
+		from: Date;
+		to: Date;
+		techId?: string;
+		assignedTechId?: string;
+		includeUnscheduled?: boolean;
+		canListJobs?: boolean;
+	},
+) => {
+	const sdb = getScopedDb(organization_id);
+	const techFilters = [opts.techId, opts.assignedTechId]
+		.filter((t): t is string => !!t)
+		.map((t) => assignedTo(t));
+	const visits = await sdb.job_visit.findMany({
+		where: {
+			...overlaps(opts.from, opts.to),
+			...(techFilters.length ? { AND: techFilters } : {}),
+		},
+		select: BOARD_VISIT_SELECT,
+		orderBy: { scheduled_start_at: "asc" },
+	});
+	// Recurring slots are not visits yet; they ride along so the board can draw
+	// them without reading every plan. Gated like the rail: they come from plans.
+	const occurrences = opts.canListJobs
+		? await sdb.recurring_occurrence.findMany({
+				where: {
+					occurrence_start_at: { gte: opts.from, lt: opts.to },
+					status: "planned",
+					job_visit_id: null,
+				},
+				select: BOARD_OCCURRENCE_SELECT,
+				orderBy: { occurrence_start_at: "asc" },
+			})
+		: [];
+	if (!opts.includeUnscheduled) return { visits, occurrences };
+	const unscheduledJobs = !opts.canListJobs
+		? []
+		: await sdb.job.findMany({
+				where: { status: "Unscheduled", visits: { none: {} } },
+				select: {
+					id: true,
+					job_number: true,
+					name: true,
+					priority: true,
+					address: true,
+					client: { select: { id: true, name: true } },
+				},
+				orderBy: { created_at: "desc" },
+				take: UNSCHEDULED_RAIL_LIMIT,
+			});
+	return { visits, occurrences, unscheduledJobs };
+};
+
+// The phone's own visits: what the cards and action buttons read, plus pricing,
+// notes and time for the caller's visits. Pool visits carry no pricing.
+const ASSIGNED_VISIT_SELECT = {
+	...BOARD_VISIT_SELECT,
+	visit_techs: {
+		select: {
+			tech_id: true,
+			tech_status: true,
+			tech: { select: { id: true, name: true } },
+		},
+	},
+	job: {
+		select: {
+			...BOARD_VISIT_SELECT.job.select,
+			project: { select: { id: true, project_number: true, status: true, name: true } },
+		},
+	},
+} satisfies Prisma.job_visitSelect;
+
+const OWN_VISIT_SELECT = {
+	...ASSIGNED_VISIT_SELECT,
+	// The mileage screen sums it; the caller's own visits only.
+	estimated_drive_miles: true,
+	line_items: {
+		select: { id: true, name: true, quantity: true, unit_price: true, total: true },
+		orderBy: { sort_order: "asc" as const },
+	},
+	notes: true,
+	time_entries: {
+		select: {
+			id: true,
+			visit_id: true,
+			tech_id: true,
+			clocked_in_at: true,
+			clocked_out_at: true,
+			tech: { select: { id: true, name: true } },
+		},
+		orderBy: { clocked_in_at: "asc" as const },
+	},
+} satisfies Prisma.job_visitSelect;
+
+// A visit the caller left running, or still clocked into, stays on Mine whatever its
+// scheduled window: the dashboard and the clock-in guard read it, and it would
+// otherwise vanish once its end passed. Past excludes exactly these rows.
+const ACTIVE_STATUSES: visit_status[] = ["Driving", "OnSite", "InProgress", "Paused", "Delayed"];
+const stuckOpenWhere = (techId: string) => [
+	{ status: { in: ACTIVE_STATUSES } },
+	{ time_entries: { some: { tech_id: techId, clocked_out_at: null } } },
+];
+
+/** Org-local yesterday through the end of today + 14 (plan Decision 8). */
+export const defaultAssignedWindow = async (organization_id: string, now = new Date()) => {
+	const org = await getScopedDb(organization_id).organization.findFirst({
+		where: { id: organization_id },
+		select: { timezone: true },
+	});
+	const tz = org?.timezone ?? "UTC";
+	const today = utcDayRange(now, 15, tz);
+	const yesterday = utcDayRange(new Date(today.start.getTime() - 1), 1, tz);
+	return { from: yesterday.start, to: today.end };
+};
+
+export const getAssignedVisits = async (
+	organization_id: string,
+	techId: string,
+	opts: { from: Date; to: Date; withClaimable: boolean },
+) => {
+	const sdb = getScopedDb(organization_id);
+	const range = overlaps(opts.from, opts.to);
+	const [own, claimable] = await Promise.all([
+		sdb.job_visit.findMany({
+			where: {
+				...visitAssignedWhere(techId),
+				OR: [range, ...stuckOpenWhere(techId)],
+			},
+			select: OWN_VISIT_SELECT,
+			orderBy: { scheduled_start_at: "asc" },
+		}),
+		opts.withClaimable
+			? sdb.job_visit.findMany({
+					where: { ...range, ...visitClaimableWhere },
+					select: ASSIGNED_VISIT_SELECT,
+					orderBy: { scheduled_start_at: "asc" },
+				})
+			: Promise.resolve([]),
+	]);
+	return [...own, ...claimable].sort(
+		(a, b) => a.scheduled_start_at.getTime() - b.scheduled_start_at.getTime(),
+	);
+};
+
+/**
+ * The Past tab: the caller's visits, newest first, one page at a time, with no
+ * window and no claimable pool. Past = closed, or open but ended before the Mine
+ * window starts: Mine and Past stay disjoint and an abandoned open visit still
+ * shows somewhere.
+ */
+export const getAssignedPastVisits = async (
+	organization_id: string,
+	techId: string,
+	page: { skip: number; take: number },
+) => {
+	const sdb = getScopedDb(organization_id);
+	const { from: mineStart } = await defaultAssignedWindow(organization_id);
+	const closed: visit_status[] = ["Completed", "Cancelled"];
+	const where = {
+		...visitAssignedWhere(techId),
+		NOT: stuckOpenWhere(techId),
+		OR: [
+			{ status: { in: closed } },
+			{
+				status: { notIn: closed },
+				// lte: Mine's overlap is end > start, so this closes the seam.
+				scheduled_end_at: { lte: mineStart },
+			},
+		],
+	};
+	const [rows, total] = await Promise.all([
+		sdb.job_visit.findMany({
+			where,
+			select: OWN_VISIT_SELECT,
+			orderBy: [{ scheduled_start_at: "desc" }, { id: "desc" }],
+			skip: page.skip,
+			take: page.take,
+		}),
+		sdb.job_visit.count({ where }),
+	]);
+	return { rows, total };
+};
+
 export const getJobVisitsByDateRange = async (
 	startDate: Date,
 	endDate: Date,
@@ -388,20 +715,7 @@ export const getJobVisitsByDateRange = async (
 	return await sdb.job_visit.findMany({
 		where: {
 			...assignedTo(techId),
-			OR: [
-				{
-					scheduled_start_at: {
-						gte: startDate,
-						lte: endDate,
-					},
-				},
-				{
-					scheduled_end_at: {
-						gte: startDate,
-						lte: endDate,
-					},
-				},
-			],
+			...overlaps(startDate, endDate),
 		},
 		include: {
 			job: {
@@ -1289,22 +1603,18 @@ export const patchVisitTechnicians = async (
 
 		// Notify newly assigned technicians
 		if (updated && added) {
-			const clientName = updated.job.client.name;
-			const scheduledAt = updated.scheduled_start_at.toLocaleString("en-US", {
-				weekday: "short", month: "short", day: "numeric",
-				hour: "numeric", minute: "2-digit",
+			const orgRow = await db.organization.findUniqueOrThrow({
+				where: { id: organizationId },
+				select: { timezone: true },
 			});
-			for (const techId of added) {
-				await createNotification({
-					technicianId: techId,
-					type:         "visit_assigned",
-					title:        `New visit assigned: ${clientName}`,
-					body:         `You have been assigned to a visit at ${clientName} on ${scheduledAt}.`,
-					vars:         { client: clientName, at: updated.scheduled_start_at.toISOString() },
-					actionUrl:    `/technician/visits/${visitId}`,
-				}, organizationId);
-			}
-			emitToOrg(organizationId, "job_visit:updated", { visitId: updated.id, organizationId });
+			await notifyVisitAssigned(
+				added,
+				visitId,
+				updated.job.client.name,
+				updated.scheduled_start_at,
+				organizationId,
+				orgRow.timezone,
+			);
 		}
 
 		return { err: "", item: updated };

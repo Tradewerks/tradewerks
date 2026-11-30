@@ -9,8 +9,8 @@ import {
 } from "../lib/inventoryTaxable.js";
 import { findForeignTaxGroupIds } from "../lib/taxHelpers.js";
 import { resolveDocumentLineage } from "../lib/documentLineage.js";
-import { formatCurrency } from "../lib/money.js";
-import { isQBConnected, getOrgRealmId } from "../services/quickbooksService.js";
+import { centsToDollars, formatCurrency, toCents } from "../lib/money.js";
+import { isQBConnected, getOrgRealmId, getQBStatus } from "../services/quickbooksService.js";
 import { mirrorInvoiceVoidToQuickBooks, pushInvoiceDetached } from "../services/qb/qbInvoices.js"
 import { confirmQuickBooksTax } from "../services/qb/qbAstAuthority.js";
 import {
@@ -22,6 +22,9 @@ import {
 	type CreateRefundInput,
 } from "../lib/validate/invoices.js";
 import { Request } from "express";
+import { invoice_status as InvoiceStatus } from "../../generated/prisma/enums.js";
+import { type ListSpec, type ParsedList } from "../lib/listQuery.js";
+import { andOfOrs, containsInsensitive, enumListParam, singleParam } from "../lib/listSearch.js";
 import { logActivity, buildChanges } from "../services/logger.js";
 import { parentBreadcrumb } from "./logsController.js";
 import { Prisma } from "../../generated/prisma/client.js";
@@ -43,12 +46,16 @@ import {
 	createInvoiceRecord,
 	syncBilledAmounts,
 	syncInvoicePaymentTotals,
+	invoicePaidTotalCents,
+	lockInvoiceRow,
 	recomputeInvoiceTotals,
 	lockInvoiceTaxSnapshot,
 	invoiceInclude,
 } from "../services/invoiceService.js";
 import { logExternalSync } from "../services/qb/qbSyncLog.js";
-import { pushPaymentToQB, deleteQBPayment } from "../services/qb/qbPayments.js"
+import { pushPaymentDetached, deleteQBPayment } from "../services/qb/qbPayments.js"
+import { markQbDiverged } from "../services/qb/qbDivergence.js";
+import { isModuleOn } from "../services/entitlementService.js";
 import { notifyDispatchers } from "./notificationsController.js";
 import { dropClientTaxTotals, getEffectiveTaxMode } from "../services/tax/taxMode.js";
 import { qbAstTaxCents } from "../services/tax/snapshot.js";
@@ -57,6 +64,222 @@ import { holdsKeptRate } from "../lib/recomputeDocumentTotals.js";
 // ============================================================================
 // INVOICE CRUD
 // ============================================================================
+
+export const INVOICE_LIST_SPEC = {
+	sortable: [
+		"issue_date",
+		"due_date",
+		"invoice_number",
+		"total",
+		"balance_due",
+		"status",
+		"client",
+		"memo",
+	] as const,
+	defaultSort: "issue_date" as const,
+	defaultDir: "desc" as const,
+	statuses: Object.values(InvoiceStatus),
+} satisfies ListSpec<string, InvoiceStatus>;
+
+type InvoiceListQuery = ParsedList<
+	(typeof INVOICE_LIST_SPEC.sortable)[number],
+	InvoiceStatus
+>;
+
+const QB_FILTERS = ["tax_mismatch", "attention"] as const;
+
+// Beyond the shared contract: the page also filters by client and by the
+// QuickBooks attention views, and tells us whether the caller chose a sort.
+export const parseInvoiceListExtras = (query: Request["query"]) => ({
+	client_id: singleParam(query, "client_id"),
+	qb: enumListParam(query, "qb", QB_FILTERS)?.[0],
+	explicitSort: singleParam(query, "sort") !== undefined,
+});
+
+const INVOICE_LIST_SELECT = {
+	id: true,
+	invoice_number: true,
+	status: true,
+	client_id: true,
+	// The page's Subject column.
+	memo: true,
+	issue_date: true,
+	due_date: true,
+	total: true,
+	amount_paid: true,
+	balance_due: true,
+	qb_sync_status: true,
+	qb_diverged_at: true,
+	qb_diverged_reason: true,
+	account_id: true,
+	client: { select: { id: true, name: true } },
+} satisfies Prisma.invoiceSelect;
+
+// A QuickBooks flag left by a previously connected company says nothing about
+// the current one, so these views only count rows from the connected realm.
+const qbViewWhere = (
+	status: { connected: boolean; realmId: string | null },
+	view: (typeof QB_FILTERS)[number],
+): Prisma.invoiceWhereInput => {
+	if (!status.connected || !status.realmId) return { id: { in: [] } };
+	return view === "tax_mismatch"
+		? { account_id: status.realmId, qb_sync_status: "tax_mismatch" }
+		: {
+				account_id: status.realmId,
+				// A diverged Void invoice still needs a person, so there is deliberately no status exclusion.
+				OR: [
+					{ qb_sync_status: { in: ["failed", "tax_mismatch"] } },
+					{ qb_diverged_at: { not: null } },
+				],
+			};
+};
+
+// Within each of the two default segments: status order, then soonest due (undated last).
+const DEFAULT_ORDER: Prisma.invoiceOrderByWithRelationInput[] = [
+	{ status: "asc" },
+	{ due_date: { sort: "asc", nulls: "last" } },
+	{ issue_date: "desc" },
+	{ id: "asc" },
+];
+
+const CLOSED: ("Paid" | "Void")[] = ["Paid", "Void"];
+// Overdue / not overdue as explicit complements: a NOT() of the conjunction would
+// drop rows with no due_date (NULL compares as unknown).
+const overdueClause = (now: Date): Prisma.invoiceWhereInput => ({
+	status: { notIn: CLOSED },
+	due_date: { lt: now },
+});
+const notOverdueClause = (now: Date): Prisma.invoiceWhereInput => ({
+	OR: [{ status: { in: CLOSED } }, { due_date: null }, { due_date: { gte: now } }],
+});
+
+const invoiceOrderBy = (
+	parsed: InvoiceListQuery,
+	explicitSort: boolean,
+): Prisma.invoiceOrderByWithRelationInput[] => {
+	if (!explicitSort) return DEFAULT_ORDER;
+	const { sort, dir } = parsed;
+	const primary: Prisma.invoiceOrderByWithRelationInput =
+		sort === "client"
+			? { client: { name: dir } }
+			: sort === "issue_date" || sort === "due_date"
+				? { [sort]: { sort: dir, nulls: "last" } }
+				: { [sort]: dir };
+	// id breaks ties so a page boundary never repeats or drops a row.
+	return [primary, { id: "asc" }];
+};
+
+export const getInvoicesPage = async (
+	organizationId: string,
+	parsed: InvoiceListQuery,
+	extras: ReturnType<typeof parseInvoiceListExtras>,
+) => {
+	const sdb = getScopedDb(organizationId);
+	const qbWhere = extras.qb
+		? qbViewWhere(await getQBStatus(organizationId), extras.qb)
+		: undefined;
+	const where: Prisma.invoiceWhereInput = {
+		...(parsed.status && { status: { in: parsed.status } }),
+		...(extras.client_id && { client_id: extras.client_id }),
+		...((parsed.from || parsed.to) && {
+			issue_date: {
+				...(parsed.from && { gte: parsed.from }),
+				...(parsed.to && { lt: parsed.to }),
+			},
+		}),
+		...qbWhere,
+		...andOfOrs<Prisma.invoiceWhereInput>(parsed.q, (term) => [
+			{ invoice_number: containsInsensitive(term) },
+			{ client: { name: containsInsensitive(term) } },
+			{ memo: containsInsensitive(term) },
+		]),
+	};
+	if (extras.explicitSort) {
+		const [rows, total] = await Promise.all([
+			sdb.invoice.findMany({
+				where,
+				select: INVOICE_LIST_SELECT,
+				orderBy: invoiceOrderBy(parsed, true),
+				skip: parsed.skip,
+				take: parsed.take,
+			}),
+			sdb.invoice.count({ where }),
+		]);
+		return { rows, total };
+	}
+	// Default order puts overdue invoices ahead of everything, whatever their status.
+	// That is not one orderBy, so the page is cut from the overdue set first and
+	// topped up from the rest, with one `now` so the two sets never overlap.
+	const now = new Date();
+	const overdueWhere: Prisma.invoiceWhereInput = { AND: [where, overdueClause(now)] };
+	const restWhere: Prisma.invoiceWhereInput = { AND: [where, notOverdueClause(now)] };
+	const [total, overdueCount] = await Promise.all([
+		sdb.invoice.count({ where }),
+		sdb.invoice.count({ where: overdueWhere }),
+	]);
+	const overdueTake = Math.max(0, Math.min(parsed.take, overdueCount - parsed.skip));
+	const restTake = parsed.take - overdueTake;
+	const [overdueRows, restRows] = await Promise.all([
+		overdueTake > 0
+			? sdb.invoice.findMany({
+					where: overdueWhere,
+					select: INVOICE_LIST_SELECT,
+					orderBy: DEFAULT_ORDER,
+					skip: parsed.skip,
+					take: overdueTake,
+				})
+			: [],
+		restTake > 0
+			? sdb.invoice.findMany({
+					where: restWhere,
+					select: INVOICE_LIST_SELECT,
+					orderBy: DEFAULT_ORDER,
+					skip: Math.max(0, parsed.skip - overdueCount),
+					take: restTake,
+				})
+			: [],
+	]);
+	return { rows: [...overdueRows, ...restRows], total };
+};
+
+/**
+ * The page's header cards and QuickBooks banners, which used to be summed over
+ * the whole array. Outstanding and Overdue are balances, Paid is billed total.
+ */
+export const getInvoicesSummary = async (organizationId: string) => {
+	const sdb = getScopedDb(organizationId);
+	const now = new Date();
+	const qbStatus = await getQBStatus(organizationId);
+	// Void is excluded here (the old page summed its balance_due too): voiding only
+	// stamps voided_at and leaves balance_due, so counting it would overstate what is owed.
+	const open: Prisma.invoiceWhereInput = { status: { notIn: CLOSED } };
+	const [outstanding, overdue, paid, qbTaxMismatchCount, qbAttentionCount] = await Promise.all([
+		sdb.invoice.aggregate({
+			where: { ...open, OR: [{ due_date: null }, { due_date: { gte: now } }] },
+			_sum: { balance_due: true },
+			_count: true,
+		}),
+		sdb.invoice.aggregate({
+			where: { ...open, ...overdueClause(now) },
+			_sum: { balance_due: true },
+			_count: true,
+		}),
+		sdb.invoice.aggregate({
+			where: { status: "Paid" },
+			_sum: { total: true },
+			_count: true,
+		}),
+		sdb.invoice.count({ where: qbViewWhere(qbStatus, "tax_mismatch") }),
+		sdb.invoice.count({ where: qbViewWhere(qbStatus, "attention") }),
+	]);
+	return {
+		outstanding: { amount: Number(outstanding._sum.balance_due ?? 0), count: outstanding._count },
+		overdue: { amount: Number(overdue._sum.balance_due ?? 0), count: overdue._count },
+		paid: { amount: Number(paid._sum.total ?? 0), count: paid._count },
+		qbTaxMismatchCount,
+		qbAttentionCount,
+	};
+};
 
 export const getAllInvoices = async (organizationId: string) => {
 	const sdb = getScopedDb(organizationId);
@@ -373,10 +596,11 @@ export const updateInvoice = async (
 		// Before the transaction, because the void write also stamps voided_at
 		// and fires voidQBInvoice — a partially-paid invoice was being voided
 		// in QuickBooks with its payment rows still standing. Same rule the
-		// dispute outcomes enforce, same sentence, one source.
+		// dispute outcomes enforce, same sentence, one source. This read is the
+		// fast refusal only; the transaction re-judges from the rows under lock.
 		if (parsed.status === "Void") {
 			const blocked = voidBlockedByPaymentReason(
-				Number(existing.amount_paid ?? 0),
+				centsToDollars(toCents(existing.amount_paid)),
 			);
 			if (blocked) return { err: blocked };
 			// The rule Repeal enforces too: an adjustment is its own live
@@ -478,6 +702,19 @@ export const updateInvoice = async (
 		}
 
 		const updated = await sdb.$transaction(async (tx) => {
+			// The check above read amount_paid before any lock; a payment
+			// committing since would be stranded on a void invoice. Re-judged
+			// from the rows under the lock the payment paths take.
+			if (parsed.status === "Void") {
+				const txc = tx as unknown as Prisma.TransactionClient;
+				await lockInvoiceRow(txc, id, organizationId);
+				const paidCents = await invoicePaidTotalCents(id, txc);
+				const blocked = voidBlockedByPaymentReason(
+					centsToDollars(paidCents),
+				);
+				if (blocked) throw new DocumentRuleError(blocked);
+			}
+
 			// ── Line item replacement ──────────────────────────────────────
 			if (parsed.line_items !== undefined) {
 				// Guard: cannot modify line items on a finalized (snapshot-locked) invoice
@@ -684,9 +921,11 @@ export const updateInvoice = async (
 						voided_at: new Date(),
 					}),
 					...(keepClientTotals && parsed.total !== undefined && {
-						balance_due: Math.max(
-							0,
-							parsed.total - Number(existing.amount_paid),
+						balance_due: centsToDollars(
+							Math.max(
+								0,
+								toCents(parsed.total) - toCents(existing.amount_paid),
+							),
 						),
 					}),
 					...(parsed.qb_sync_status !== undefined
@@ -855,11 +1094,10 @@ export const insertInvoicePayment = async (
 		// allowed while a dispute is open, so a payment racing a Repeal on
 		// the same invoice is ordinary use: resolveDispute takes the same lock,
 		// and whichever commits second reads the other's write instead of both
-		// passing a money check made against stale rows. organization_id is in
-		// the predicate because raw SQL bypasses getScopedDb.
+		// passing a money check made against stale rows.
 		const outcome = await sdb.$transaction(async (tx) => {
 			const txc = tx as unknown as Prisma.TransactionClient;
-			await txc.$queryRaw`SELECT id FROM invoice WHERE id = ${invoiceId} AND organization_id = ${organizationId} FOR UPDATE`;
+			await lockInvoiceRow(txc, invoiceId, organizationId);
 
 			const invoice = await tx.invoice.findFirst({
 				where: { id: invoiceId },
@@ -886,19 +1124,16 @@ export const insertInvoicePayment = async (
 				};
 			}
 
-			const existingPaymentsAgg = await tx.invoice_payment.aggregate({
-				where: { invoice_id: invoiceId },
-				_sum: { amount: true },
-			});
-			const alreadyPaid = Number(existingPaymentsAgg._sum.amount ?? 0);
-			if (alreadyPaid + parsed.amount > Number(invoice.total)) {
+			const amountCents = toCents(parsed.amount);
+			const alreadyPaidCents = await invoicePaidTotalCents(invoiceId, txc);
+			if (alreadyPaidCents + amountCents > toCents(invoice.total)) {
 				return { err: "Payment would exceed invoice total" };
 			}
 
 			const payment = await tx.invoice_payment.create({
 				data: {
 					invoice_id: invoiceId,
-					amount: parsed.amount,
+					amount: centsToDollars(amountCents),
 					paid_at: parsed.paid_at ?? new Date(),
 					method: parsed.method ?? null,
 					note: parsed.note ?? null,
@@ -941,18 +1176,11 @@ export const insertInvoicePayment = async (
 			title: `Payment on Invoice ${outcome.invoiceNumber}`,
 			body: `${formatCurrency(parsed.amount)} recorded${parsed.method ? ` by ${parsed.method}` : ""}.`,
 			actionUrl: `/dispatch/invoices/${invoiceId}`,
-		}, organizationId, context?.dispatcherId).catch(() => {});
+		}, organizationId, context?.dispatcherId).catch((err: unknown) =>
+			log.error({ err, invoiceId, organizationId }, "Could not notify dispatchers of a payment"),
+		);
 
-		isQBConnected(organizationId)
-		.then((connected) => (connected ? pushPaymentToQB(created.id, organizationId) : null))
-		.catch((e) => logExternalSync({
-			provider: "quickbooks",
-			external_id: created.id,
-			entity_type: "payment",
-			action: "push_failed",
-			payload: { message: String(e) },
-			organization_id: organizationId
-		}));
+		pushPaymentDetached(created.id, invoiceId, organizationId);
 
 		return { err: "", item: created };
 	} catch (e) {
@@ -974,62 +1202,100 @@ export const deleteInvoicePayment = async (
 ) => {
 	try {
 		const sdb = getScopedDb(organizationId);
-		const existing = await sdb.invoice_payment.findFirst({
-			where: { id: paymentId, invoice_id: invoiceId },
-		});
-		if (!existing) return { err: "Payment not found" };
+		// Under the same lock insertInvoicePayment and recordRefund take, so a
+		// delete racing a refund cannot both pass a check made against stale
+		// rows and leave the invoice with more refunded than paid.
+		const outcome = await sdb.$transaction(async (tx) => {
+			const txc = tx as unknown as Prisma.TransactionClient;
+			await lockInvoiceRow(txc, invoiceId, organizationId);
 
-		const invoice = await sdb.invoice.findFirst({
-			where: { id: invoiceId },
-		});
-		if (!invoice) {
-			return {err: "Invoice not found"};
-		}
-		if (invoice.status === "Void") {
-			return { err: "Cannot modify payments on a void invoice" };
-		}
+			const invoice = await tx.invoice.findFirst({
+				where: { id: invoiceId },
+			});
+			if (!invoice) return { err: "Invoice not found" };
+			if (invoice.status === "Void") {
+				return { err: "Cannot modify payments on a void invoice" };
+			}
 
-		await sdb.$transaction(async (tx) => {
+			const payment = await tx.invoice_payment.findFirst({
+				where: { id: paymentId, invoice_id: invoiceId },
+			});
+			if (!payment) return { err: "Payment not found" };
+
+			// Deleting this row mirrors as a delete of the whole QB payment,
+			// and that webhook would take the other invoices' rows with it.
+			if (payment.qb_payment_id) {
+				const siblings = await tx.invoice_payment.count({
+					where: {
+						qb_payment_id: payment.qb_payment_id,
+						account_id: payment.account_id,
+						id: { not: paymentId },
+					},
+				});
+				if (siblings > 0) {
+					return {
+						err: "This payment is split across several invoices in QuickBooks. Change it in QuickBooks.",
+						status: 409,
+						code: ErrorCodes.QB_SPLIT_PAYMENT,
+					};
+				}
+			}
+
+			// A refund row is negative, so deleting one only raises the total;
+			// deleting a positive payment a refund was drawn against would
+			// leave a net-negative paid total with no money behind the refund.
+			const paidCents = await invoicePaidTotalCents(invoiceId, txc);
+			if (paidCents - toCents(payment.amount) < 0) {
+				return {
+					err: "This payment has refunds recorded against it. Delete the refund first.",
+				};
+			}
+
 			await tx.invoice_payment.delete({ where: { id: paymentId } });
-			await syncInvoicePaymentTotals(invoiceId, tx as unknown as Prisma.TransactionClient);
+			await syncInvoicePaymentTotals(invoiceId, txc);
+			return { err: "", payment };
 		});
+		if (!outcome.payment) {
+			return { err: outcome.err, status: outcome.status, code: outcome.code };
+		}
+		const existing = outcome.payment;
 
-		await logActivity({
-			event_type: "invoice_payment.deleted",
-			action: "deleted",
-			entity_type: "invoice_payment",
-			entity_id: paymentId,
-			organization_id: organizationId,
-			actor_type: context?.dispatcherId
-				? "dispatcher"
-				: context?.techId
-					? "technician"
-					: "system",
-			actor_id: context?.dispatcherId ?? context?.techId,
-			changes: {
-				invoice_id: { old: invoiceId, new: null },
-				amount: { old: existing.amount, new: null },
-				...parentBreadcrumb("invoice", invoiceId),
-			},
-			ip_address: context?.ipAddress,
-			user_agent: context?.userAgent,
-		});
+		// The delete is committed: nothing below may turn it into an error.
+		try {
+			await logActivity({
+				event_type: "invoice_payment.deleted",
+				action: "deleted",
+				entity_type: "invoice_payment",
+				entity_id: paymentId,
+				organization_id: organizationId,
+				actor_type: context?.dispatcherId
+					? "dispatcher"
+					: context?.techId
+						? "technician"
+						: "system",
+				actor_id: context?.dispatcherId ?? context?.techId,
+				changes: {
+					invoice_id: { old: invoiceId, new: null },
+					amount: { old: existing.amount, new: null },
+					...parentBreadcrumb("invoice", invoiceId),
+				},
+				ip_address: context?.ipAddress,
+				user_agent: context?.userAgent,
+			});
+		} catch (err) {
+			log.error(
+				{ err, invoiceId, paymentId, organizationId },
+				"Payment deleted, but recording it in the activity log failed",
+			);
+		}
 
-		// Mirror to QB only if this payment was actually synced
-		// Skip if the payment belongs to a different QB account
-		const qbPaymentId = existing.qb_payment_id;
-		const currentRealmId = await getOrgRealmId(organizationId);
-		if (qbPaymentId && existing.account_id === currentRealmId) {
-			isQBConnected(organizationId)
-			.then((connected) => (connected ? deleteQBPayment(qbPaymentId, organizationId) : null))
-			.catch((e) => logExternalSync({
-				provider: "quickbooks",
-				external_id: qbPaymentId,
-				entity_type: "payment",
-				action: "delete_failed",
-				payload: { message: String(e) },
-				organization_id: organizationId
-			}));
+		try {
+			await mirrorPaymentDeleteToQuickBooks(invoiceId, existing, organizationId);
+		} catch (err) {
+			log.error(
+				{ err, invoiceId, paymentId, organizationId },
+				"Payment deleted, but mirroring the delete to QuickBooks failed",
+			);
 		}
 
 		return { err: "", item: { id: paymentId } };
@@ -1039,12 +1305,45 @@ export const deleteInvoicePayment = async (
 	}
 };
 
+// The payment is gone here but still in QuickBooks whenever this cannot delete
+// it there; a re-push cannot remove it, so the invoice is flagged for a person.
+async function mirrorPaymentDeleteToQuickBooks(
+	invoiceId: string,
+	payment: { qb_payment_id: string | null; account_id: string | null },
+	organizationId: string,
+): Promise<void> {
+	const qbPaymentId = payment.qb_payment_id;
+	// Only a payment synced to the connected company exists there to delete.
+	if (!qbPaymentId) return;
+	if (payment.account_id !== (await getOrgRealmId(organizationId))) return;
+
+	const reachable =
+		(await isModuleOn(organizationId, "quickbooks")) && (await isQBConnected(organizationId));
+	if (!reachable) {
+		await markQbDiverged(invoiceId, organizationId, "qb_payment_delete_failed");
+		return;
+	}
+	deleteQBPayment(qbPaymentId, organizationId).catch(async (e) => {
+		await logExternalSync({
+			provider: "quickbooks",
+			external_id: qbPaymentId,
+			entity_type: "payment",
+			action: "delete_failed",
+			payload: { message: String(e) },
+			organization_id: organizationId,
+		});
+		await markQbDiverged(invoiceId, organizationId, "qb_payment_delete_failed");
+	});
+}
+
 /**
  * Records a refund as a negative invoice_payment row — same table, same
  * syncInvoicePaymentTotals arithmetic, no new model. Recording a refund does
  * not move money: the card/bank action happens outside the system (Housecall
  * Pro model). Refund rows are never pushed to QuickBooks — qb_payment_id
- * stays null and qb_sync_status is untouched.
+ * stays null and qb_sync_status is untouched. Instead, an invoice already in
+ * the connected QuickBooks company is flagged diverged after the refund
+ * commits, so someone records the refund there by hand.
  *
  * Return shape follows this file's convention (insertInvoicePayment above):
  * `{ err: "", item }` on success, `{ err: "<message>" }` on failure — NOT the
@@ -1058,17 +1357,13 @@ export const recordRefund = async (
 ) => {
 	const sdb = getScopedDb(organizationId);
 
-	return await sdb.$transaction(async (tx) => {
+	const result = await sdb.$transaction(async (tx) => {
 		const txc = tx as unknown as Prisma.TransactionClient;
 
 		// Lock the invoice before reading it: two near-simultaneous refunds
 		// (double-click, client retry) must not both read the same
 		// pre-refund paid total and both pass the ceiling check below.
-		// organization_id is in the predicate because getScopedDb's extension
-		// cannot reach raw SQL: without it a caller in one org can take a row
-		// lock on another org's invoice for the life of this transaction, even
-		// though the scoped findFirst below then correctly refuses to read it.
-		await txc.$queryRaw`SELECT id FROM invoice WHERE id = ${invoiceId} AND organization_id = ${organizationId} FOR UPDATE`;
+		await lockInvoiceRow(txc, invoiceId, organizationId);
 
 		const invoice = await tx.invoice.findFirst({ where: { id: invoiceId } });
 		if (!invoice) return { err: "Invoice not found" };
@@ -1077,21 +1372,18 @@ export const recordRefund = async (
 		// Derived from the payment rows rather than the cached amount_paid
 		// column: under the lock this is authoritative, where the cached
 		// column is a denormalisation that can drift.
-		const paidAgg = await tx.invoice_payment.aggregate({
-			where: { invoice_id: invoiceId },
-			_sum: { amount: true },
-		});
-		const paid = Number(paidAgg._sum.amount ?? 0);
-		if (input.amount > paid) {
+		const paidCents = await invoicePaidTotalCents(invoiceId, txc);
+		const refundCents = toCents(input.amount);
+		if (refundCents > paidCents) {
 			return {
-				err: `Cannot refund ${input.amount.toFixed(2)} — only ${paid.toFixed(2)} has been paid on this invoice.`,
+				err: `Cannot refund ${centsToDollars(refundCents).toFixed(2)} — only ${centsToDollars(paidCents).toFixed(2)} has been paid on this invoice.`,
 			};
 		}
 
 		const refund = await tx.invoice_payment.create({
 			data: {
 				invoice_id: invoiceId,
-				amount: -input.amount,
+				amount: centsToDollars(-refundCents),
 				note: input.reason,
 				method: input.method ?? null,
 				recorded_by_dispatcher_id: context.dispatcherId ?? null,
@@ -1112,7 +1404,10 @@ export const recordRefund = async (
 			actor_id: context.dispatcherId,
 			reason: input.reason,
 			changes: {
-				amount_paid: { old: paid, new: paid - input.amount },
+				amount_paid: {
+					old: centsToDollars(paidCents),
+					new: centsToDollars(paidCents - refundCents),
+				},
 				_invoice_number: { old: null, new: invoice.invoice_number },
 			},
 			ip_address: context.ipAddress,
@@ -1121,6 +1416,14 @@ export const recordRefund = async (
 
 		return { err: "", item: refund };
 	});
+
+	if (!result.err) {
+		// The refund is committed; a failed flag must not turn it into an error.
+		await markQbDiverged(invoiceId, organizationId, "refund_not_in_qb").catch((e) =>
+			log.error({ err: e, invoiceId }, "Flag QuickBooks divergence after refund failed"),
+		);
+	}
+	return result;
 };
 
 // ============================================================================

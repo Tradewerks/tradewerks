@@ -68,20 +68,14 @@ const INVOICE_TRANSITIONS: Record<string, readonly string[]> = {
 	// is additive — Issue Adjustment writes a new document and restores this one.
 	Paid:         ["Disputed"],
 	// Restores to whatever the invoice was when the dispute opened. A
-	// PartiallyPaid or Paid original restores through Sent and is then
-	// recomputed by syncInvoicePaymentTotals, which bypasses this guard.
+	// PartiallyPaid or Paid original restores through its delivery status
+	// (invoiceDeliveryStatus: Issued, Sent or Viewed) and is then recomputed
+	// by syncInvoicePaymentTotals, which bypasses this guard.
 	// An Issued original restores directly. Nothing re-locks: finalization is
 	// keyed on leaving Draft (isInvoiceFinalizingTransition), and issued_at is
 	// write-once in updateInvoice.
 	Disputed:     ["Sent", "Viewed", "Void", "Issued"],
 	Void:         [],
-};
-
-const RECURRING_PLAN_TRANSITIONS: Record<string, readonly string[]> = {
-	Active:    ["Paused", "Completed", "Cancelled"],
-	Paused:    ["Active", "Completed", "Cancelled"],
-	Completed: [],
-	Cancelled: [],
 };
 
 export class InvalidTransitionError extends Error {
@@ -136,14 +130,6 @@ export function assertValidQuoteTransition(from: string, to: string): void {
 	}
 }
 
-export function assertValidRecurringPlanTransition(from: string, to: string): void {
-	if (from === to) return;
-	const allowed = RECURRING_PLAN_TRANSITIONS[from];
-	if (!allowed?.includes(to)) {
-		throw new InvalidTransitionError(from, to);
-	}
-}
-
 /**
  * Whether this invoice status change is the FINALIZATION — the posting act
  * that freezes the tax basis (locking the tax snapshot, after which the server
@@ -168,9 +154,35 @@ export function isInvoiceFinalizingTransition(
 	return from === "Draft" && (to === "Issued" || to === "Sent");
 }
 
+/**
+ * Statuses where POST /invoices/:id/send emails another copy and writes nothing:
+ * the invoice was already delivered, so there is no finalize, no QB push and no
+ * second dunning enrollment. Draft/Issued take the first-send path; Void refuses.
+ */
+export const RESENDABLE_INVOICE_STATUSES = [
+	"Sent",
+	"Viewed",
+	"PartiallyPaid",
+	"Paid",
+	"Disputed",
+] as const;
+
 /** Same rule for quotes: leaving Draft through either door locks the quote's tax basis. */
 export function isQuoteFinalizingTransition(from: string, to: string | undefined): boolean {
 	return from === "Draft" && (to === "Issued" || to === "Sent");
+}
+
+/**
+ * The delivery state an invoice's timestamps record. A paid invoice that
+ * loses every payment returns here rather than to a literal "Sent", so a
+ * hand-delivered invoice never claims the system emailed it.
+ */
+export function invoiceDeliveryStatus(invoice: {
+	sent_at: Date | null;
+	viewed_at: Date | null;
+}): "Issued" | "Sent" | "Viewed" {
+	if (!invoice.sent_at) return "Issued";
+	return invoice.viewed_at ? "Viewed" : "Sent";
 }
 
 export function assertValidInvoiceTransition(from: string, to: string): void {
