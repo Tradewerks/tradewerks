@@ -81,3 +81,9 @@ JWT Bearer tokens via `Authorization` header. Two roles: `dispatcher` (admin UI)
 - **ESLint**: TypeScript + React Hooks rules
 - **TypeScript**: strict mode, ES2020 target
 - Zod for validation on both frontend and backend
+
+### Technician i18n
+
+- Any text a technician can see (`pages/technician/`, and the shared components they render, plus toasts, errors and notification text) goes through `t("section.key")` from `react-i18next`. Don't write the English directly in the JSX.
+- Add every new key to both `frontend/src/i18n/en.json` and `es.json`, under the section that already fits (`common`, `nav`, `mileage`, ...). `i18n/parity.test.ts` fails if the two files have different keys.
+- Text that only appears on the dispatcher side stays in English and doesn't need keys.
