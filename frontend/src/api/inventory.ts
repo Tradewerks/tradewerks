@@ -37,7 +37,15 @@ export const getAllInventory = async (
 export type LinkageEntity = "quote" | "job" | "job_visit" | "recurring_plan" | "invoice";
 
 /** How confident a name -> catalog guess is: exact beats fold beats code. */
-export type LinkageMatchTier = "exact" | "case_insensitive" | "code";
+export type LinkageMatchTier = "exact" | "case_insensitive" | "code" | "similar";
+
+/** A near-miss catalog item for a name or provisional part — listed, never pre-selected. */
+export interface LinkageSuggestion {
+	inventory_item_id: string;
+	name: string;
+	sku: string | null;
+	tier: LinkageMatchTier;
+}
 
 export interface LinkageCandidate {
 	name: string;
@@ -52,6 +60,8 @@ export interface LinkageCandidate {
 		sku: string | null;
 		tier: LinkageMatchTier;
 	} | null;
+	/** Up to three other near matches; the queue fills it, `[]` when there are none. */
+	suggestions: LinkageSuggestion[];
 	/** Only the reconcile queue fills this; the bare audit endpoint does not. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -100,6 +110,8 @@ export interface ReconcileProvisionalRow {
 	vehicle_stocks: { qty_on_hand: number; vehicle: { id: string; name: string } }[];
 	lines: number;
 	value: number;
+	/** Up to three catalog items this part may duplicate. */
+	suggestions: LinkageSuggestion[];
 	/** Only the reconcile queue fills this; the bare audit endpoint does not. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -275,12 +287,14 @@ export const searchCatalog = async (params?: {
 export const getReconcileTargets = async (params?: {
 	q?: string;
 	exclude_id?: string;
+	exclude_provisional?: boolean;
 	limit?: number;
 }): Promise<ReconcileTarget[]> => {
 	const response = await api.get<ApiResponse<ReconcileTarget[]>>("/inventory/reconcile/targets", {
 		params: queryParams({
 			q: params?.q || undefined,
 			exclude_id: params?.exclude_id,
+			exclude_provisional: params?.exclude_provisional ? "true" : undefined,
 			limit: params?.limit ? String(params.limit) : undefined,
 		}),
 	});

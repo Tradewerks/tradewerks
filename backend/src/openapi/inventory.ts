@@ -1573,7 +1573,7 @@ authed(
 	viewInv,
 	{
 		summary: "Get an item's cost and price history",
-		description: `${viewInvText} Changes to the item's cost (\`cost\`) and list price (\`price\`); prices actually charged on invoices per week or month (\`charged\`), with each sale and the client; receipts with what was paid, totals by supplier, and the weighted average cost (\`wac\`). \`created_after\` limits the cost and price series; \`bucket\` and \`range\` work as in \`consumption-trend\`.`,
+		description: `${viewInvText} Changes to the item's cost (\`cost\`) and list price (\`price\`); prices actually charged on invoices per week or month (\`charged\`), with each sale and the client; receipts with what was paid (each tagged \`source\`: \`field_purchase\` with \`fieldPurchaseId\` and \`technicianName\`, or \`stock\`; \`supplierName\` falls back to the purchase's receipt vendor), totals by supplier, and the weighted average cost (\`wac\`). \`created_after\` limits the cost and price series; \`bucket\` and \`range\` work as in \`consumption-trend\`.`,
 		request: { params: itemParams, query: priceHistoryQuerySchema },
 		responses: {
 			200: json(

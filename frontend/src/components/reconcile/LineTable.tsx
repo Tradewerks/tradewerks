@@ -78,6 +78,16 @@ export default function LineTable({
 						<thead>
 							<tr className="border-b border-border-subtle bg-surface">
 								<th
+									className={`${COL_LABEL} px-3 py-1.5 text-right`}
+								>
+									Total
+								</th>
+								<th
+									className={`${COL_LABEL} px-3 py-1.5 text-right`}
+								>
+									Qty
+								</th>
+								<th
 									className={`${COL_LABEL} px-3 py-1.5 text-left`}
 								>
 									<span className="sr-only">
@@ -94,16 +104,6 @@ export default function LineTable({
 								>
 									Date
 								</th>
-								<th
-									className={`${COL_LABEL} px-3 py-1.5 text-right`}
-								>
-									Qty
-								</th>
-								<th
-									className={`${COL_LABEL} px-3 py-1.5 text-right`}
-								>
-									Total
-								</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -114,6 +114,17 @@ export default function LineTable({
 										key={`${l.entity}-${l.line_id}`}
 										className="border-b border-border-subtle last:border-0 hover:bg-surface-raised"
 									>
+										<td className="whitespace-nowrap px-3 py-1.5 text-right text-sm font-semibold tabular-nums text-text-primary">
+											{money(
+												l.value
+											)}
+										</td>
+										<td className="whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums text-text-secondary">
+											{formatQty(
+												l.quantity,
+												unit
+											)}
+										</td>
 										<td className="px-3 py-1.5">
 											{href ? (
 												<Link
@@ -147,17 +158,6 @@ export default function LineTable({
 										<td className="whitespace-nowrap px-3 py-1.5 text-xs tabular-nums text-text-muted">
 											{shortDate(
 												l.occurred_at
-											)}
-										</td>
-										<td className="whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums text-text-secondary">
-											{formatQty(
-												l.quantity,
-												unit
-											)}
-										</td>
-										<td className="whitespace-nowrap px-3 py-1.5 text-right text-xs font-medium tabular-nums text-text-primary">
-											{money(
-												l.value
 											)}
 										</td>
 									</tr>

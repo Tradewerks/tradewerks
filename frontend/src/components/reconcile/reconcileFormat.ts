@@ -12,6 +12,12 @@ export const COL_LABEL = "text-[10px] font-semibold uppercase tracking-wider tex
 export const FOCUS_RING =
 	"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-border";
 
+// One set of button classes, so a pane's single primary stays countable.
+export const BTN_PRIMARY =
+	"inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3 text-xs font-semibold text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50";
+export const BTN_OUTLINE =
+	"inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-base px-3 text-xs font-medium text-text-primary transition-colors duration-150 hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-50";
+
 /** Exact, for a line total somebody will reconcile against a document. */
 export const money = (v: number) => formatCurrency(v);
 
@@ -43,6 +49,7 @@ export const TIER_LABELS: Record<LinkageMatchTier, string> = {
 	exact: "Exact name",
 	case_insensitive: "Name match",
 	code: "SKU match",
+	similar: "Similar name",
 };
 
 /** Only an exact hit is safe to accept without a human reading it first. */

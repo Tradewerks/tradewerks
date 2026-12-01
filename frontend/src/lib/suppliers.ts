@@ -22,3 +22,45 @@ export function supplierKey(supplierId: string | null, supplierName: string | nu
 export function normalizeSupplierName(name: string): string {
 	return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
+
+/**
+ * A receipt's vendor line as a supplier search: drops the store number a register
+ * prints ("FERGUSON #418", "Store 12", "No. 7"), which no supplier's name carries.
+ */
+export function cleanReceiptVendorName(raw: string): string {
+	return raw
+		.replace(/\bstore\s*#?\s*\d+/gi, " ")
+		.replace(/#\s*\d+/g, " ")
+		.replace(/\bno\.?\s*\d+/gi, " ")
+		.replace(/(\s+\d+)+\s*$/, " ")
+		.replace(/\s+/g, " ")
+		.replace(/[\s,\-–—]+$/, "")
+		.trim();
+}
+
+/**
+ * Whether a supplier belongs in the results for `query`. Either way round: the
+ * name may hold the query ("Ferg"), or the query may hold the whole name as words
+ * ("Ferguson Plumbing Supply" finds "Ferguson").
+ */
+export function supplierNameMatches(supplierName: string, query: string): boolean {
+	const q = normalizeSupplierName(query);
+	if (!q) return true;
+	const name = normalizeSupplierName(supplierName);
+	if (!name) return false;
+	if (name.includes(q)) return true;
+	const nameWords = words(name);
+	const queryWords = words(q);
+	if (nameWords.length === 0) return false;
+	for (let i = 0; i + nameWords.length <= queryWords.length; i++) {
+		if (nameWords.every((w, j) => queryWords[i + j] === w)) return true;
+	}
+	return false;
+}
+
+const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Same rule as the backend's `normalizePhone`: digits only, US leading 1 dropped. */
+export function normalizePhone(value: string | null | undefined): string {
+	return (value ?? "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+}

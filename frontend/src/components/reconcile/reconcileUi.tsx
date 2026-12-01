@@ -43,6 +43,16 @@ export function TierChip({ tier }: { tier: LinkageMatchTier | null }) {
 	);
 }
 
+/** A Needs-detail part that looks like something the catalog already has. */
+export function DuplicateChip() {
+	return (
+		<span className="inline-flex flex-shrink-0 items-center gap-1 rounded border border-info-border bg-info-bg px-1.5 py-px text-[10px] font-medium text-info-text">
+			<Link2 size={9} />
+			Possible duplicate
+		</span>
+	);
+}
+
 export function OriginChip({ origin }: { origin: ItemOrigin }) {
 	return (
 		<span className="flex-shrink-0 rounded border border-border-subtle bg-surface-raised px-1.5 py-px text-[10px] font-medium text-text-tertiary">

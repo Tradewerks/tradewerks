@@ -350,6 +350,36 @@ describe("mergeSuppliers", () => {
 		expect(mockDb.supplier_item.delete).toHaveBeenCalledWith({ where: { id: "si-source" } });
 	});
 
+	it("carries vendor_sku_key with a folded vendor_sku", async () => {
+		const source = supplier({ id: "sup-1", name: "Fergsuon" });
+		const target = supplier({ id: "sup-2", name: "Ferguson" });
+		mockDb.supplier.findFirst.mockResolvedValueOnce(source).mockResolvedValueOnce(target);
+		mockDb.stock_movement.updateMany.mockResolvedValue({ count: 0 });
+		mockDb.stock_batch.updateMany.mockResolvedValue({ count: 0 });
+		mockDb.supplier_item.findMany
+			.mockResolvedValueOnce([
+				{
+					id: "si-source",
+					inventory_item_id: "item-1",
+					is_preferred: false,
+					vendor_sku: "ab-12",
+					vendor_sku_key: "AB12",
+				},
+			])
+			.mockResolvedValueOnce([
+				{ id: "si-target", inventory_item_id: "item-1", is_preferred: false, vendor_sku: null },
+			]);
+		mockDb.supplier_item.updateMany.mockResolvedValue({ count: 0 });
+		mockDb.supplier.update.mockResolvedValue(supplier({ is_active: false }));
+
+		await mergeSuppliers("sup-1", { target_id: "sup-2" }, ORG);
+
+		expect(mockDb.supplier_item.update).toHaveBeenCalledWith({
+			where: { id: "si-target" },
+			data: { vendor_sku: "ab-12", vendor_sku_key: "AB12" },
+		});
+	});
+
 	it("refuses to merge a supplier into itself", async () => {
 		const result = await mergeSuppliers("sup-1", { target_id: "sup-1" }, ORG);
 		expect(result.err).toContain("itself");

@@ -27,9 +27,17 @@ const show = (
 };
 
 const toggle = () => screen.getByRole("button", { name: /stock & billing/i });
-// Scoped to the summary row: the select's own "Not recorded" option carries the
-// same words once the group is open.
+// Scoped to the summary row: the open group's segments carry some of the same words.
 const badge = (text: string) => within(toggle()).getByText(text);
+const pick = (name: string) =>
+	userEvent.click(
+		within(screen.getByRole("radiogroup", { name: /what happened to it/i })).getByRole(
+			"radio",
+			{
+				name,
+			}
+		)
+	);
 
 describe("the stock & billing disclosure", () => {
 	// A line typed at the counter already carries the billable answer, so the
@@ -101,10 +109,7 @@ describe("the stock & billing disclosure", () => {
 			/>
 		);
 		await userEvent.click(toggle());
-		await userEvent.selectOptions(
-			screen.getByLabelText(/what happened to it/i),
-			"receive"
-		);
+		await pick("Added to stock");
 		expect(onChange).toHaveBeenCalledWith({
 			disposition: "receive",
 			disposition_vehicle_id: "veh-1",
@@ -114,14 +119,23 @@ describe("the stock & billing disclosure", () => {
 	it("clears the vehicle when it stops being stock", async () => {
 		const onChange = show({ disposition: "receive", disposition_vehicle_id: "veh-1" });
 		await userEvent.click(toggle());
-		await userEvent.selectOptions(
-			screen.getByLabelText(/what happened to it/i),
-			"non_stock"
-		);
+		await pick("Consumed on job");
 		expect(onChange).toHaveBeenCalledWith({
 			disposition: "non_stock",
 			disposition_vehicle_id: "",
 		});
+	});
+
+	it("marks the line's answer as the checked segment", async () => {
+		show({ disposition: "receive", disposition_vehicle_id: "" });
+		await userEvent.click(toggle());
+		const group = screen.getByRole("radiogroup", { name: /what happened to it/i });
+		expect(
+			within(group).getByRole("radio", { name: "Added to stock" })
+		).toHaveAttribute("aria-checked", "true");
+		expect(
+			within(group).getByRole("radio", { name: "Consumed on job" })
+		).toHaveAttribute("aria-checked", "false");
 	});
 
 	it("has a 44px toggle", () => {

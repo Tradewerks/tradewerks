@@ -818,10 +818,13 @@ async function autoAllocateFifo(
 	m: TrackedMovement,
 	opts: ApplyTrackingOpts,
 ): Promise<{ batch_id: string; qty: Prisma.Decimal }[]> {
-	if (RECEIVE_REASONS.has(m.reason))
+	if (RECEIVE_REASONS.has(m.reason)) {
+		// No allocation means the caller's gap path, the same one serialized items take.
+		if (opts.allowUntracked) return [];
 		throw new TrackingValidationError(
 			`Receiving into a batch-tracked item ${m.inventory_item_id} must name a batch`,
 		);
+	}
 	if (!isDeduction(m)) return [];
 
 	let remaining = new Prisma.Decimal(m.qty);

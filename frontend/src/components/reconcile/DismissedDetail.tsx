@@ -42,7 +42,7 @@ export default function DismissedDetail({
 					{row.folded_name}
 				</h2>
 				<p className="mt-0.5 text-xs text-text-muted">
-					Marked intentional by{" "}
+					Marked not stocked by{" "}
 					{row.decided_by
 						? row.decided_by.name
 						: "someone no longer on the team"}{" "}

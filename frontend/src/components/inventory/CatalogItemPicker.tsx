@@ -23,6 +23,8 @@ export interface CatalogItemPickerProps {
 	onChange: (next: ReconcileTarget | null) => void;
 	/** The row being merged away cannot be its own merge target. */
 	excludeId?: string;
+	/** Hides still-provisional parts: a merge target has to be a real catalog item. Reconcile scope only. */
+	excludeProvisional?: boolean;
 	placeholder?: string;
 	disabled?: boolean;
 	id?: string;
@@ -33,6 +35,15 @@ export interface CatalogItemPickerProps {
 	 * nor any business with `excludeId`, so they go through `catalog`.
 	 */
 	scope?: "reconcile" | "catalog";
+	/** Search text to start from, e.g. a receipt's part number. Prefills; never opens. */
+	initialQuery?: string;
+	/** Each new non-zero value focuses the field and opens the results. */
+	openToken?: number;
+	/**
+	 * False keeps the list shut when focus arrives on its own, e.g. handed over by
+	 * a form; a click, typing or an arrow key still opens it.
+	 */
+	openOnFocus?: boolean;
 }
 
 /**
@@ -47,16 +58,20 @@ export default function CatalogItemPicker({
 	value,
 	onChange,
 	excludeId,
+	excludeProvisional,
 	placeholder,
 	disabled,
 	id,
 	ariaLabel,
 	scope = "reconcile",
+	initialQuery,
+	openToken,
+	openOnFocus = true,
 }: CatalogItemPickerProps) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
-	const [typed, setTyped] = useState("");
-	const [debounced, setDebounced] = useState("");
+	const [typed, setTyped] = useState(initialQuery ?? "");
+	const [debounced, setDebounced] = useState(initialQuery?.trim() ?? "");
 	const [cursor, setCursor] = useState(0);
 
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -69,10 +84,29 @@ export default function CatalogItemPicker({
 		return () => clearTimeout(timer);
 	}, [typed]);
 
+	// Seeded again when the caller hands over a different query; skipped on mount,
+	// where the initial state did it.
+	const seeded = useRef(initialQuery);
+	useEffect(() => {
+		if (seeded.current === initialQuery) return;
+		seeded.current = initialQuery;
+		setTyped(initialQuery ?? "");
+		setDebounced(initialQuery?.trim() ?? "");
+	}, [initialQuery]);
+
+	// setOpen as well as focus: a field that already has focus fires no focus event.
+	useEffect(() => {
+		if (!openToken) return;
+		// Centred: at the sheet's bottom edge the field sits under the fixed submit bar.
+		inputRef.current?.scrollIntoView?.({ block: "center" });
+		inputRef.current?.focus({ preventScroll: true });
+		setOpen(true);
+	}, [openToken]);
+
 	// Both hooks are declared because hooks cannot be conditional; only the one
 	// this caller is entitled to actually runs.
 	const reconcile = useReconcileTargetsQuery(
-		{ q: debounced || undefined, excludeId },
+		{ q: debounced || undefined, excludeId, excludeProvisional },
 		scope === "reconcile"
 	);
 	const catalog = useCatalogSearchQuery({ q: debounced || undefined }, scope === "catalog");
@@ -223,7 +257,10 @@ export default function CatalogItemPicker({
 					setTyped(e.target.value);
 					setOpen(true);
 				}}
-				onFocus={() => setOpen(true)}
+				onFocus={() => {
+					if (openOnFocus) setOpen(true);
+				}}
+				onMouseDown={() => setOpen(true)}
 				onBlur={() => setTimeout(() => setOpen(false), 120)}
 				onKeyDown={onKeyDown}
 				className={`${

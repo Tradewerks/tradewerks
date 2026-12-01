@@ -23,8 +23,16 @@ import { remapHeader, type ExtractedHeader } from "../services/receiptOcr/remap.
 import { buildOcrFlags, type OcrFlagSet } from "../services/receiptOcr/flags.js";
 import { ocrMetrics, outcomeForFailure } from "../services/receiptOcr/ocrMetrics.js";
 import type { OcrFieldKey } from "../services/receiptOcr/normalize.js";
-import type { field_purchase_ocr_status } from "../../generated/prisma/client.js";
+import type {
+	field_purchase_match_source,
+	field_purchase_ocr_status,
+} from "../../generated/prisma/client.js";
 import { consumeQuota } from "../lib/entitlements/quota.js";
+import { matchCatalogByCode } from "../services/catalogCodeMatch.js";
+import { rematchLines, resolveLineMatches } from "../services/resolveLineMatches.js";
+import { normalizeProductCode } from "../lib/productCode.js";
+import { learnVendorSkus } from "../services/learnVendorSkus.js";
+import { provisionalItemFor } from "../services/provisionalItemFor.js";
 
 const STILL_READING = "The receipt is still being read — wait a moment, then try again";
 export const READ_STALLED =
@@ -46,6 +54,14 @@ export function readInFlight(
 
 export const SCANS_USED_UP =
 	"This month's receipt scans are used up. Enter the lines by hand; scanning resumes on the 1st (UTC).";
+
+/**
+ * Approving a purchase needs a supplier to attribute the buy to, and approval is
+ * what teaches that supplier's part numbers. The route maps this exact message to
+ * its own error code, like SCANS_USED_UP, so the UI can send the dispatcher to the
+ * supplier picker instead of showing a validation error.
+ */
+export const SUPPLIER_REQUIRED = "Link a supplier to approve";
 
 // Charged before the vendor call, so a read that then fails still counts: the vendor bills it.
 const claimScan = async (orgId: string) =>
@@ -152,6 +168,9 @@ const LINE_SELECT = {
 	disposition_vehicle_id: true,
 	verified_at: true,
 	ocr_confidence: true,
+	// The printed code and how the server linked the line (null when unlinked).
+	product_code: true,
+	match_source: true,
 	sort_order: true,
 	visit_line_item_id: true,
 	// Which job's share the line is, so the sheet and the review panel can say so
@@ -170,6 +189,7 @@ const PURCHASE_SELECT = {
 	reason: true,
 	estimated_amount: true,
 	vendor_name: true,
+	vendor_phone: true,
 	supplier_id: true,
 	receipt_number: true,
 	purchased_at: true,
@@ -1284,6 +1304,7 @@ async function loadEditable(orgId: string, purchaseId: string, context?: UserCon
 			status: true,
 			kind: true,
 			technician_id: true,
+			supplier_id: true,
 			total: true,
 			tax_amount: true,
 			estimated_amount: true,
@@ -1331,6 +1352,7 @@ export async function updatePurchase(
 			await assertAllocationsInOrg(orgId, parsed.allocations);
 		}
 
+		let rebilled = false;
 		const purchase = await sdb.$transaction(async (tx) => {
 			const reviewed = parsed.field_reviews
 				? await mergeFieldReviews(
@@ -1377,6 +1399,7 @@ export async function updatePurchase(
 				data: {
 					...(parsed.reason !== undefined && { reason: parsed.reason }),
 					...(parsed.vendor_name !== undefined && { vendor_name: parsed.vendor_name }),
+					...(parsed.vendor_phone !== undefined && { vendor_phone: parsed.vendor_phone }),
 					...(parsed.supplier_id !== undefined && { supplier_id: parsed.supplier_id }),
 					...(parsed.receipt_number !== undefined && { receipt_number: parsed.receipt_number }),
 					...(parsed.purchased_at !== undefined && { purchased_at: parsed.purchased_at }),
@@ -1385,10 +1408,28 @@ export async function updatePurchase(
 					...(reviewed && { ocr_field_review: reviewed as Prisma.InputJsonValue }),
 				},
 			});
+			const rematched =
+				parsed.supplier_id !== undefined && parsed.supplier_id !== loaded.purchase.supplier_id
+					? await rematchLines(
+							tx as unknown as Prisma.TransactionClient,
+							orgId,
+							purchaseId,
+							parsed.supplier_id,
+						)
+					: 0;
 			await recomputeSubtotal(tx as unknown as Prisma.TransactionClient, purchaseId);
 			// Tax moved, or a job left the receipt: either way the shares no longer
 			// answer for the lines underneath them.
 			await settleAllocations(tx as unknown as Prisma.TransactionClient, purchaseId);
+			if (rematched > 0) {
+				// Settled just above in this transaction, after the re-match.
+				rebilled = await resyncBillingAfterRematch(
+					tx as unknown as Prisma.TransactionClient,
+					orgId,
+					purchaseId,
+					{ settled: true },
+				);
+			}
 			await appendEvent(
 				tx,
 				orgId,
@@ -1402,6 +1443,12 @@ export async function updatePurchase(
 				select: PURCHASE_SELECT,
 			});
 		});
+
+		if (rebilled) {
+			for (const visitId of billedVisitIds(purchase.allocations)) {
+				emitToOrg(orgId, "job_visit:updated", { visitId, organizationId: orgId });
+			}
+		}
 
 		return { purchase: await shapePurchase(purchase) };
 	} catch (err) {
@@ -1462,44 +1509,11 @@ function unresolvedOcrFields(flags: unknown, review: unknown): string[] {
 }
 
 /**
- * A provisional catalog row for a part named but never mapped, so "onto the truck"
- * does not quietly require the optional step first. Matched by name before creating:
- * `replaceLines` runs on every save, and creating per save would litter the catalog.
+ * Carries a receipt line's printed code onto a provisional item, so the reconcile
+ * merge and the next receipt can find it. With a supplier the code is that
+ * vendor's part number; without one it is an alt id. Never overwrites a vendor_sku
+ * that is already there, and never sets `is_preferred`.
  */
-async function provisionalItemFor(
-	tx: Prisma.TransactionClient,
-	orgId: string,
-	description: string,
-	cost: number,
-	context?: UserContext,
-): Promise<string> {
-	const name = description.trim();
-	const existing = await tx.inventory_item.findFirst({
-		where: { organization_id: orgId, provisional: true, name },
-		select: { id: true },
-	});
-	if (existing) return existing.id;
-
-	const created = await tx.inventory_item.create({
-		data: {
-			organization_id: orgId,
-			name,
-			description: "",
-			quantity: 0,
-			cost,
-			unit_price: cost,
-			provisional: true,
-			// Not `tech_submission`: the enum carries a value for this path, the
-			// reconcile origin filter offers it, and attributing a receipt line to a
-			// parts-request form sends the dispatcher to the wrong document.
-			origin: "field_purchase",
-			created_by_tech_id: context?.techId ?? null,
-		},
-		select: { id: true },
-	});
-	return created.id;
-}
-
 /**
  * The single writer of `allocation.amount`, and of a line's job where it was never
  * in doubt. Called inside the same transaction as every line write and every tax
@@ -1535,6 +1549,28 @@ async function settleAllocations(tx: Prisma.TransactionClient, purchaseId: strin
 	)) {
 		await tx.field_purchase_job_allocation.update({ where: { id }, data: { amount } });
 	}
+}
+
+/**
+ * A re-match moved a line's catalog item, and a charge raised at submit is priced and
+ * named from that item. Only once something was billed: before submit there is no
+ * charge to correct, and raising one early is submit's job, not a supplier link's.
+ * Returns whether billing was re-synced.
+ */
+async function resyncBillingAfterRematch(
+	tx: Prisma.TransactionClient,
+	orgId: string,
+	purchaseId: string,
+	opts: { settled?: boolean } = {},
+): Promise<boolean> {
+	const billed = await tx.field_purchase_line.count({
+		where: { field_purchase_id: purchaseId, visit_line_item_id: { not: null } },
+	});
+	if (billed === 0) return false;
+	// Same order as assignLineJob: shares first, then the charges that follow them.
+	if (!opts.settled) await settleAllocations(tx, purchaseId);
+	await syncBilledLines(tx, orgId, purchaseId);
+	return true;
 }
 
 /** Subtotal is derived from the lines, never supplied — it is the sum, by definition. */
@@ -1618,8 +1654,41 @@ export async function replaceLines(
 			// Anything an earlier submit billed goes with them, or the customer is
 			// left holding a charge for a line that no longer exists.
 			await unbillLines(tx as unknown as Prisma.TransactionClient, orgId, purchaseId);
+			// Read before the delete: a resent code-tier link is told apart from a
+			// human pick by what the line said last time.
+			const prior = await tx.field_purchase_line.findMany({
+				where: { field_purchase_id: purchaseId },
+				select: {
+					product_code: true,
+					inventory_item_id: true,
+					match_source: true,
+					description: true,
+				},
+				orderBy: [{ sort_order: "asc" }, { id: "asc" }],
+			});
 			await tx.field_purchase_line.deleteMany({ where: { field_purchase_id: purchaseId } });
+			// The server alone decides how each line got its item, once for the whole
+			// save. Provisional ids are the placeholders a code hit may replace.
+			const sentIds = parsed.lines
+				.map((l) => l.inventory_item_id)
+				.filter((v): v is string => !!v);
+			const provisionalRows =
+				sentIds.length > 0
+					? await tx.inventory_item.findMany({
+							where: { id: { in: sentIds }, organization_id: orgId, provisional: true },
+							select: { id: true },
+						})
+					: [];
+			const resolved = await resolveLineMatches(
+				tx as unknown as Prisma.TransactionClient,
+				orgId,
+				loaded.purchase.supplier_id ?? null,
+				parsed.lines,
+				new Set(provisionalRows.map((r) => r.id)),
+				prior,
+			);
 			for (const [i, line] of parsed.lines.entries()) {
+				const match = resolved[i]!;
 				const lineTotal =
 					line.line_total ??
 					toDecimal(line.quantity).times(toDecimal(line.unit_price)).toNumber();
@@ -1627,14 +1696,20 @@ export async function replaceLines(
 				// went onto the truck gets one rather than being refused for skipping
 				// a step the spec calls optional.
 				const itemId =
-					line.inventory_item_id ??
+					match.inventory_item_id ??
 					(line.disposition === "receive"
 						? await provisionalItemFor(
 								tx as unknown as Prisma.TransactionClient,
 								orgId,
 								line.description,
 								line.unit_price,
-								context,
+								context?.techId,
+								line.product_code
+									? {
+											product_code: line.product_code,
+											supplier_id: loaded.purchase.supplier_id ?? null,
+										}
+									: undefined,
 							)
 						: null);
 				await tx.field_purchase_line.create({
@@ -1645,6 +1720,8 @@ export async function replaceLines(
 						unit_price: line.unit_price,
 						line_total: lineTotal,
 						inventory_item_id: itemId,
+						product_code: line.product_code || null,
+						match_source: match.match_source,
 						disposition: line.disposition ?? null,
 						disposition_location:
 							line.disposition === "receive"
@@ -1797,6 +1874,7 @@ export async function linkSupplier(
 		// The QB PurchaseOrder already pushed still names the old vendor - flag it
 		// stale so the push button re-enables instead of silently no-op'ing.
 		const supplierChanged = existing.supplier_id !== parsed.supplier_id;
+		let rebilled = false;
 
 		const purchase = await sdb.$transaction(async (tx) => {
 			await tx.field_purchase.update({
@@ -1808,6 +1886,13 @@ export async function linkSupplier(
 						: {}),
 				},
 			});
+			// Part numbers only mean something for a known supplier, so the lines
+			// no human decided are matched again under the new one.
+			if (supplierChanged) {
+				const txc = tx as unknown as Prisma.TransactionClient;
+				const rematched = await rematchLines(txc, orgId, purchaseId, parsed.supplier_id);
+				if (rematched > 0) rebilled = await resyncBillingAfterRematch(txc, orgId, purchaseId);
+			}
 			await appendEvent(
 				tx,
 				orgId,
@@ -1830,6 +1915,11 @@ export async function linkSupplier(
 			"updated",
 			context,
 		);
+		if (rebilled) {
+			for (const visitId of billedVisitIds(purchase.allocations)) {
+				emitToOrg(orgId, "job_visit:updated", { visitId, organizationId: orgId });
+			}
+		}
 
 		return { purchase: await shapePurchase(purchase) };
 	} catch (err) {
@@ -2079,6 +2169,7 @@ export async function runReceiptOcr(
 					receipt_image_hash: true,
 					supplier_id: true,
 					vendor_name: true,
+					vendor_phone: true,
 					receipt_number: true,
 					purchased_at: true,
 					subtotal: true,
@@ -2150,16 +2241,31 @@ export async function runReceiptOcr(
 			}
 
 			if (writeLines) {
+				// Only unique code hits link; an ambiguous or unknown code is kept as
+				// text and left for the technician. The snapshot below never carries
+				// the result, so it stays a record of what the receipt said.
+				const hits = await matchCatalogByCode(
+					tx as unknown as Prisma.TransactionClient,
+					orgId,
+					matchedSupplierId ?? current.supplier_id,
+					extraction.lines.map((l) => l.product_code),
+				);
 				await tx.field_purchase_line.createMany({
-					data: extraction.lines.map((l, i) => ({
-						field_purchase_id: purchaseId,
-						description: l.description,
-						quantity: l.quantity,
-						unit_price: l.unit_price,
-						line_total: l.line_total,
-						ocr_confidence: l.confidence,
-						sort_order: i,
-					})),
+					data: extraction.lines.map((l, i) => {
+						const hit = hits.get(normalizeProductCode(l.product_code) ?? "");
+						return {
+							field_purchase_id: purchaseId,
+							description: l.description,
+							quantity: l.quantity,
+							unit_price: l.unit_price,
+							line_total: l.line_total,
+							ocr_confidence: l.confidence,
+							sort_order: i,
+							product_code: l.product_code ?? null,
+							inventory_item_id: hit?.inventory_item_id ?? null,
+							match_source: hit?.tier ?? null,
+						};
+					}),
 				});
 			}
 
@@ -2187,6 +2293,8 @@ export async function runReceiptOcr(
 					flags: ocrFlags as unknown as Prisma.InputJsonValue,
 					...(empty(current.vendor_name) &&
 						extraction.vendor_name != null && { vendor_name: extraction.vendor_name }),
+					...(empty(current.vendor_phone) &&
+						extraction.vendor_phone != null && { vendor_phone: extraction.vendor_phone }),
 					...(empty(current.receipt_number) &&
 						extraction.receipt_number != null && {
 							receipt_number: extraction.receipt_number,
@@ -3145,8 +3253,27 @@ type ApprovalLine = {
 	disposition: string | null;
 	disposition_vehicle_id: string | null;
 	visit_line_item_id: string | null;
+	product_code: string | null;
+	match_source: field_purchase_match_source | null;
 	allocation: { job_visit_id: string | null } | null;
 };
+
+/**
+ * Everything an approval writes for a purchase, once, at the point the purchase
+ * actually becomes `approved` - the single signature, or the second one when the
+ * total is over the threshold. Learning rides along so a purchase whose stock
+ * effect waits for the second signer does not teach before it is approved.
+ */
+async function applyApproval(
+	tx: Prisma.TransactionClient,
+	orgId: string,
+	purchase: { id: string; supplier_id: string | null; lines: ApprovalLine[] },
+	dispatcherId: string,
+) {
+	await applyApprovalStockEffect(tx, orgId, purchase, dispatcherId);
+	await applyConsumedCost(tx, orgId, purchase, dispatcherId);
+	if (purchase.supplier_id) await learnVendorSkus(tx, orgId, purchase.supplier_id, purchase.lines);
+}
 
 /**
  * `external` -> `consumed` moves no balance: the part was never on our shelf, but
@@ -3367,6 +3494,8 @@ export async function reviewPurchase(
 						disposition: true,
 						disposition_vehicle_id: true,
 						visit_line_item_id: true,
+						product_code: true,
+						match_source: true,
 						allocation: { select: { job_visit_id: true } },
 					},
 				},
@@ -3378,6 +3507,13 @@ export async function reviewPurchase(
 		}
 		if (await isSamePerson(orgId, existing.technician_id, context.dispatcherId)) {
 			return { err: "You cannot review your own purchase" };
+		}
+
+		// Approval teaches the supplier's part numbers and attributes the buy, so it
+		// needs one. Refused before the claim: nothing has moved. A refund approves
+		// against its parent's supplier, and rejecting needs none.
+		if (parsed.decision === "approve" && existing.kind === "purchase" && !existing.supplier_id) {
+			return { err: SUPPLIER_REQUIRED };
 		}
 
 		// Both of these hand the purchase back to the technician with something they
@@ -3447,8 +3583,7 @@ export async function reviewPurchase(
 				if (existing.kind === "refund") {
 					await applyRefundReversal(txc, orgId, existing, context.dispatcherId!);
 				} else {
-					await applyApprovalStockEffect(txc, orgId, existing, context.dispatcherId!);
-					await applyConsumedCost(txc, orgId, existing, context.dispatcherId!);
+					await applyApproval(txc, orgId, existing, context.dispatcherId!);
 				}
 			}
 			// Rejected means the company is not paying for it, so the customer is not
@@ -3714,6 +3849,8 @@ export async function secondSignoff(
 						disposition: true,
 						disposition_vehicle_id: true,
 						visit_line_item_id: true,
+						product_code: true,
+						match_source: true,
 						allocation: { select: { job_visit_id: true } },
 					},
 				},
@@ -3748,8 +3885,7 @@ export async function secondSignoff(
 
 			const txc = tx as unknown as Prisma.TransactionClient;
 			if (parsed.approve) {
-				await applyApprovalStockEffect(txc, orgId, existing, context.dispatcherId!);
-				await applyConsumedCost(txc, orgId, existing, context.dispatcherId!);
+				await applyApproval(txc, orgId, existing, context.dispatcherId!);
 			} else {
 				// Refused at the second signature is still refused: the company is not
 				// paying, so the customer is not charged.
