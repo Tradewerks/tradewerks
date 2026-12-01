@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardResponse } from "../../../types/board";
+import { FALLBACK_TIMEZONE } from "../../../util/util";
 
 const { handlers, getBoard, getAllJobs } = vi.hoisted(() => ({
 	handlers: new Map<string, (event: unknown) => void>(),
@@ -140,8 +141,9 @@ describe("AssignTechnicianPage reads", () => {
 
 	const stepBackScenario = async (days: number) => {
 		localStorage.setItem("assignTech.showDay", "1");
-		const day = new Date(Date.now() - days * DAY);
-		const start = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 18));
+		// The page steps days from today in the org zone, not UTC; evenings in Chicago are already tomorrow in UTC.
+		const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: FALLBACK_TIMEZONE });
+		const start = new Date(Date.parse(todayKey) - days * DAY + 18 * 36e5);
 		const old = {
 			id: "v-old",
 			job_id: "j1",
