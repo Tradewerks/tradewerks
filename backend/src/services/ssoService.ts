@@ -10,20 +10,22 @@ import crypto from "crypto";
 // ============================================================================
 export const SSO_ENABLED = false;
 
-const BACKEND_URL = "http://localhost:3000"
+// Must match the redirect URI registered with each provider.
+const callbackUrl = () =>
+    (process.env.BACKEND_PUBLIC_URL?.trim().replace(/\/+$/, "") || "http://localhost:3000") + "/auth/sso/callback";
 
 export type Provider = "google" | "microsoft";
 const PROVIDERS: Record<Provider, { issuer: string; clientId: string; clientSecret: string }> = {
-      google: {
-              issuer: "https://accounts.google.com",
-              clientId: process.env.GOOGLE_CLIENT_ID ?? "",
-              clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-      },
-      microsoft: {
-              issuer: "https://login.microsoftonline.com/organizations/v2.0",
-              clientId: process.env.MICROSOFT_CLIENT_ID ?? "",
-              clientSecret: process.env.MICROSOFT_CLIENT_SECRET ?? "",
-      },
+    google: {
+            issuer: "https://accounts.google.com",
+            clientId: process.env.GOOGLE_CLIENT_ID ?? "",
+            clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+    },
+    microsoft: {
+            issuer: "https://login.microsoftonline.com/organizations/v2.0",
+            clientId: process.env.MICROSOFT_CLIENT_ID ?? "",
+            clientSecret: process.env.MICROSOFT_CLIENT_SECRET ?? "",
+    },
 };
 
 function getProvider(provider: Provider) {
@@ -54,7 +56,7 @@ export async function buildAuthorizationUrl(provider: Provider) {
     const state = client.randomState();
     const nonce = client.randomNonce();
     const url = client.buildAuthorizationUrl(oidc, {
-        redirect_uri: BACKEND_URL + "/auth/sso/callback",
+        redirect_uri: callbackUrl(),
         scope: "openid email profile",
         state,
         nonce,
@@ -66,12 +68,12 @@ export async function buildAuthorizationUrl(provider: Provider) {
 
 export async function handleCallback(
     provider: Provider,
-    currentUrl: URL,
+    query: string,
     expected: {state: string, nonce: string, codeVerifier: string}
 ){
     const config = getProvider(provider);
     const oidc = await client.discovery(new URL(config.issuer), config.clientId, config.clientSecret);
-    const tokens = await client.authorizationCodeGrant(oidc, currentUrl, {
+    const tokens = await client.authorizationCodeGrant(oidc, new URL(`${callbackUrl()}?${query}`), {
         expectedState: expected.state,
         expectedNonce: expected.nonce,
         pkceCodeVerifier: expected.codeVerifier

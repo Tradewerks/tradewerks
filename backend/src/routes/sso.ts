@@ -13,7 +13,7 @@ import {
     getAvailableProviders,
     SSO_ENABLED,
 } from "../services/ssoService.js";
-import { getScopedDb } from '../lib/context.js';
+import { db } from '../db.js';
 import { issueSessionOrChallenge } from '../controllers/authenticationController.js';
 
 const router = Router();
@@ -78,17 +78,16 @@ router.get("/callback", requireSsoEnabled, async (req, res) => {
     try {
         ({ email } = (await handleCallback(
             ssoState.provider,
-            new URL(req.originalUrl, `${req.protocol}://${req.get("host")}`),
+            req.originalUrl.split("?")[1] ?? "",
             ssoState
         )) as { email: string });
     } catch (error) {
         return res.redirect(`${FRONTEND_URL}/app/login?sso=error`);
     }
 
-    const sdb = getScopedDb(ssoState.orgId);
     const user =
-        (await sdb.technician.findFirst({ where: { email } })) ??
-        (await sdb.dispatcher.findFirst({ where: { email } }));
+        (await db.technician.findFirst({ where: { email } })) ??
+        (await db.dispatcher.findFirst({ where: { email } }));
     if (!user) return res.redirect(`${FRONTEND_URL}/app/login?sso=error`);
 
     const role = "role" in user ? user.role : "technician";
