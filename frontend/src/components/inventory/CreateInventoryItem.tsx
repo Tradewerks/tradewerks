@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { isAxiosError } from "axios";
-import { Upload, X, Trash2, Lock, Barcode as BarcodeIcon } from "lucide-react";
+import { Upload, X, Trash2, Lock, Loader2, Barcode as BarcodeIcon } from "lucide-react";
 import { BarcodeScanner } from "./BarcodeScanner";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import { TemplateSearch, type TemplateSearchResult } from "../ui/forms/TemplateSearch";
@@ -11,7 +11,12 @@ import {
 	useUploadInventoryImageMutation,
 	useInventoryTagsQuery,
 	useSetItemTagsMutation,
+	useInventoryDuplicateCheck,
+	useInventoryFieldValues,
 } from "../../hooks/useInventory";
+import SuggestInput from "../ui/forms/SuggestInput";
+import { NameDuplicateNotice, NameDuplicateHint, CodeTakenNotice } from "./DuplicateNotice";
+import { foldItemName } from "./foldItemName";
 import {
 	useEnsureItemCodeMutation,
 	useUpdateItemTrackingMutation,
@@ -38,6 +43,7 @@ import type { ReceiveInventoryInput } from "../../types/tracking";
 import SerialCaptureList from "./tracking/SerialCaptureList";
 import BatchCaptureFields, { type BatchCaptureValue } from "./tracking/BatchCaptureFields";
 import SupplierPicker from "./SupplierPicker";
+import { useSuppliers } from "../../hooks/useSuppliers";
 import type { SupplierCapture } from "../../types/suppliers";
 import UnitSelect from "../ui/forms/UnitSelect";
 import ToggleSwitch from "../ui/ToggleSwitch";
@@ -63,10 +69,6 @@ interface CreateInventoryItemProps {
 	prefillBarcode?: string;
 	/** Seeds the Name field on a fresh create (e.g. from an unmatched search). */
 	initialName?: string;
-	/** Distinct categories already in use, for the Category datalist. Passed in
-	 *  by callers that already hold the item list, so the modal doesn't fire a
-	 *  second full-inventory request just to suggest strings. */
-	categorySuggestions?: string[];
 	/** Fired on a successful create (not edit), with the new item. */
 	onCreated?: (item: InventoryItem) => void;
 }
@@ -84,6 +86,9 @@ const INPUT =
 const INPUT_INVALID =
 	"border border-error px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-error focus:outline-none transition-colors min-w-0";
 const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+// Step 2 groups its fields into bordered panels, each led by a toggle row or a title in this style.
+const PANEL = "border border-border rounded-lg p-3 space-y-3 min-w-0";
+const PANEL_TITLE = "text-sm font-medium text-text-primary";
 
 /** Field caps mirrored from the server's Zod schemas
  *  (`backend/src/lib/validate/inventory.ts`), so a violation is caught on the
@@ -111,6 +116,28 @@ type FieldErrors = Record<string, string>;
 const NO_ERRORS: FieldErrors = {};
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** One label/value pair in the review summary; `wide` spans both columns. */
+function ReviewRow({
+	label,
+	children,
+	numeric,
+	wide,
+}: {
+	label: string;
+	children: React.ReactNode;
+	numeric?: boolean;
+	wide?: boolean;
+}) {
+	return (
+		<div className={`flex items-baseline justify-between gap-3 min-w-0 ${wide ? "col-span-2" : ""}`}>
+			<dt className="shrink-0 text-text-tertiary">{label}</dt>
+			<dd className={`min-w-0 truncate text-right text-text-primary ${numeric ? "tabular-nums" : ""}`}>
+				{children}
+			</dd>
+		</div>
+	);
+}
 
 /** Message under a field, shown only for revealed steps. */
 function FieldMessage({ children }: { children?: string }) {
@@ -179,7 +206,6 @@ export default function CreateInventoryItem({
 	onClose,
 	existingItem,
 	prefillBarcode,
-	categorySuggestions = [],
 	onCreated,
 	initialName,
 }: CreateInventoryItemProps) {
@@ -214,7 +240,11 @@ export default function CreateInventoryItem({
 	const [alertEmailsEnabled, setAlertEmailsEnabled] = useState(false);
 	const [alertEmail, setAlertEmail] = useState("");
 	const [imageUrls, setImageUrls] = useState<string[]>([]);
-	const [altIds, setAltIds] = useState<string[]>([]);
+	// Always at least one field: an empty one is what invites a code, and blanks
+	// are dropped at submit.
+	const [altIds, setAltIds] = useState<string[]>([""]);
+	// Index of a just-added field, so it mounts focused.
+	const [focusAltIdx, setFocusAltIdx] = useState<number | null>(null);
 	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
 	const [isUploading, setIsUploading] = useState(false);
 	const [uploadErrors, setUploadErrors] = useState<{ name: string; reason: string }[]>([]);
@@ -290,6 +320,49 @@ export default function CreateInventoryItem({
 		((existingItem.is_serialized && !isSerialized) ||
 			(existingItem.is_batch_tracked && !isBatchTracked));
 	const { data: allTags = [] } = useInventoryTagsQuery();
+	// Same cached list SupplierPicker reads, so a picked supplier's id has a name to show.
+	const { data: supplierList = [] } = useSuppliers({}, isOpen && !isEdit);
+	const supplierLabel = openingSupplier.supplier_id
+		? supplierList.find((sup) => sup.id === openingSupplier.supplier_id)?.name
+		: openingSupplier.supplier_name
+			? `${openingSupplier.supplier_name} (new)`
+			: undefined;
+	const selectedTags = allTags.filter((t) => selectedTagIds.includes(t.id));
+	const filledAltIds = altIds.map((a) => a.trim()).filter(Boolean);
+	const { data: categorySuggestions = [] } = useInventoryFieldValues("category", isOpen);
+	const { data: locationSuggestions = [] } = useInventoryFieldValues("location", isOpen);
+
+	// Duplicate hints. On edit, only a field the user changed is checked — an item
+	// that already shared a name before this edit isn't news from this form.
+	const nameChanged = !existingItem || foldItemName(name) !== foldItemName(existingItem.name);
+	const skuChanged = !existingItem || sku.trim() !== (existingItem.sku ?? "");
+	const barcodeChanged = !existingItem || barcode.trim() !== (existingItem.barcode ?? "");
+	const { data: duplicates } = useInventoryDuplicateCheck(
+		{
+			name: nameChanged ? name : "",
+			sku: skuChanged ? sku : "",
+			barcode: barcodeChanged ? barcode : "",
+			exclude_id: existingItem?.id,
+		},
+		isOpen,
+	);
+	// Filtered against the live inputs, so a result still held from a few
+	// keystrokes ago can't warn about a name or code no longer typed.
+	const exactNameDupes = useMemo(
+		() =>
+			nameChanged && name.trim()
+				? (duplicates?.exact_name ?? []).filter(
+						(m) => foldItemName(m.name) === foldItemName(name),
+					)
+				: [],
+		[duplicates, name, nameChanged],
+	);
+	const similarNameDupes = nameChanged && name.trim() ? (duplicates?.similar_name ?? []) : [];
+	const skuDupe =
+		skuChanged && duplicates?.sku?.sku?.toLowerCase() === sku.trim().toLowerCase()
+			? duplicates.sku
+			: null;
+	const barcodeDupe = barcodeChanged && barcode.trim() ? (duplicates?.barcode ?? null) : null;
 
 	// QuickBooks import — create mode only, when connected
 	const qbConnected = !!useQBStatusQuery().data?.connected;
@@ -446,7 +519,8 @@ export default function CreateInventoryItem({
 			setAlertEmail(existingItem.alert_email || "");
 			setImageUrls(existingItem.image_urls ?? []);
 			setSelectedTagIds(existingItem.tags?.map((t) => t.id) ?? []);
-			setAltIds(existingItem.alt_ids ?? []);
+			setAltIds(existingItem.alt_ids?.length ? existingItem.alt_ids : [""]);
+			setFocusAltIdx(null);
 			// Mirror current tracking so edit-mode toggles reflect reality and can
 			// be flipped (create mode leaves these at their false defaults).
 			setIsSerialized(existingItem.is_serialized);
@@ -488,7 +562,8 @@ export default function CreateInventoryItem({
 		setAlertEmailsEnabled(false);
 		setAlertEmail("");
 		setImageUrls([]);
-		setAltIds([]);
+		setAltIds([""]);
+		setFocusAltIdx(null);
 		setSelectedTagIds([]);
 		setUploadErrors([]);
 		setIsLoading(false);
@@ -536,8 +611,6 @@ export default function CreateInventoryItem({
 			const msg = tooLong("Name", name, LIMITS.name);
 			if (msg) e.name = msg;
 		}
-		const locationMsg = tooLong("Location", location, LIMITS.location);
-		if (locationMsg) e.location = locationMsg;
 		const skuMsg = tooLong("SKU", sku, LIMITS.sku);
 		if (skuMsg) e.sku = skuMsg;
 		const categoryMsg = tooLong("Category", category, LIMITS.category);
@@ -547,10 +620,12 @@ export default function CreateInventoryItem({
 		const descriptionMsg = tooLong("Description", description, LIMITS.description);
 		if (descriptionMsg) e.description = descriptionMsg;
 		return e;
-	}, [name, location, sku, category, barcode, description]);
+	}, [name, sku, category, barcode, description]);
 
 	const step2Errors = useMemo<FieldErrors>(() => {
 		const e: FieldErrors = {};
+		const locationMsg = tooLong("Location", location, LIMITS.location);
+		if (locationMsg) e.location = locationMsg;
 		// numeric(10,2) allows fractional, except a serialized item — a serial is
 		// one indivisible unit and the capture step requires enteredSerials.length === quantity.
 		if (!quantityReadOnly) {
@@ -585,6 +660,7 @@ export default function CreateInventoryItem({
 		}
 		return e;
 	}, [
+		location,
 		quantityReadOnly,
 		isSerialized,
 		quantity,
@@ -1050,23 +1126,56 @@ export default function CreateInventoryItem({
 						<p className="text-sm text-error-text">{submitError}</p>
 					</div>
 				)}
+				{/* Repeated here: step 1's hint is long out of sight by the time Save is clicked. */}
+				<NameDuplicateNotice exact={exactNameDupes} similar={[]} />
 				{/* Image Upload */}
 				<div>
 					<label className={LABEL}>Images</label>
-					<div
+					{/* A button, not a clickable div, so it's reachable by keyboard. Shrinks to
+					    one line once images exist — the previews are the content then. */}
+					<button
+						type="button"
 						onDrop={handleDrop}
 						onDragOver={(e) => e.preventDefault()}
 						onClick={() => fileInputRef.current?.click()}
-						className="border-2 border-dashed border-border rounded-lg p-6 text-center cursor-pointer hover:border-border-strong transition-colors"
+						disabled={isUploading || isLoading}
+						aria-describedby="inv-image-rules"
+						className={`w-full rounded-lg border-2 border-dashed border-border text-center transition-colors hover:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-wait ${
+							imageUrls.length > 0
+								? "flex items-center justify-center gap-2 px-4 py-2.5"
+								: "p-6"
+						}`}
 					>
-						<Upload size={24} className="mx-auto mb-2 text-text-muted" />
-						<p className="text-sm text-text-tertiary">
-							{isUploading ? "Uploading..." : "Drop images here or click to browse"}
-						</p>
-						<p className="text-xs text-text-muted mt-1">
+						{isUploading ? (
+							<Loader2
+								size={imageUrls.length > 0 ? 14 : 24}
+								className={`animate-spin text-text-muted ${imageUrls.length > 0 ? "" : "mx-auto mb-2"}`}
+								aria-hidden
+							/>
+						) : (
+							<Upload
+								size={imageUrls.length > 0 ? 14 : 24}
+								className={`text-text-muted ${imageUrls.length > 0 ? "" : "mx-auto mb-2"}`}
+								aria-hidden
+							/>
+						)}
+						<span className={`text-sm text-text-tertiary ${imageUrls.length > 0 ? "" : "block"}`}>
+							{isUploading
+								? "Uploading…"
+								: imageUrls.length > 0
+									? "Add more images"
+									: "Drop images here or click to browse"}
+						</span>
+						{/* Out of the button's name; still its description via aria-describedby. */}
+						<span
+							id="inv-image-rules"
+							aria-hidden
+							className={`text-xs text-text-muted ${imageUrls.length > 0 ? "" : "mt-1 block"}`}
+						>
 							JPEG, PNG, WebP — max {MAX_FILE_MB}MB each
-						</p>
-						<input
+						</span>
+					</button>
+					<input
 							ref={fileInputRef}
 							type="file"
 							accept="image/jpeg,image/png,image/webp"
@@ -1079,7 +1188,6 @@ export default function CreateInventoryItem({
 								}
 							}}
 						/>
-					</div>
 
 					{uploadErrors.length > 0 && (
 						<div className="mt-2 p-3 bg-error-bg border border-error-border rounded-lg">
@@ -1099,26 +1207,36 @@ export default function CreateInventoryItem({
 					)}
 				</div>
 
-				{/* Image Preview Grid */}
+				{/* Remove is always visible: a hover-only control can't be reached by
+				    keyboard or touch. The first image is the one the item page and
+				    cards open on, so it's marked. */}
 				{imageUrls.length > 0 && (
-					<div className="grid grid-cols-3 gap-2">
+					<ul className="grid grid-cols-4 gap-2" aria-label="Images">
 						{imageUrls.map((url, i) => (
-							<div key={i} className="relative group">
+							<li key={url} className="relative">
 								<img
 									src={url}
-									alt={`Upload ${i + 1}`}
-									className="w-full h-24 object-cover rounded border border-border"
+									alt={`Image ${i + 1}${i === 0 ? " (cover)" : ""}`}
+									className="aspect-square w-full rounded border border-border object-cover"
 								/>
+								{i === 0 && (
+									<span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">
+										Cover
+									</span>
+								)}
 								<button
 									type="button"
 									onClick={() => handleRemoveImage(i)}
-									className="absolute top-1 right-1 w-5 h-5 rounded-full bg-error text-on-primary flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+									disabled={isLoading}
+									aria-label={`Remove image ${i + 1}`}
+									title="Remove"
+									className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white transition-colors hover:bg-error focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
 								>
-									<X size={12} />
+									<X size={13} />
 								</button>
-							</div>
+							</li>
 						))}
-					</div>
+					</ul>
 				)}
 
 				{/* Summary — reads like the record about to be created: identity and
@@ -1153,58 +1271,44 @@ export default function CreateInventoryItem({
 						)}
 					</div>
 
+					{/* Every field the record will carry; blanks read "—" so a skipped
+					    field reads as skipped rather than missing from the summary. */}
 					<dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-border p-4 text-sm">
-						<div className="flex items-baseline justify-between gap-2 min-w-0">
-							<dt className="text-text-tertiary">Location</dt>
-							<dd className="truncate text-right text-text-primary">{location || "—"}</dd>
-						</div>
-						<div className="flex items-baseline justify-between gap-2 min-w-0">
-							<dt className="text-text-tertiary">Quantity</dt>
-							<dd className="text-right tabular-nums text-text-primary">
-								{formatQty(quantity, unit)}
-							</dd>
-						</div>
-						{unitPrice && (
-							<div className="flex items-baseline justify-between gap-2 min-w-0">
-								<dt className="text-text-tertiary">Unit price</dt>
-								<dd className="text-right tabular-nums text-text-primary">
-									${Number(unitPrice).toFixed(2)}
-								</dd>
-							</div>
+						<ReviewRow label="Category">{category.trim() || "—"}</ReviewRow>
+						<ReviewRow label="Location">{location.trim() || "—"}</ReviewRow>
+						<ReviewRow label={isEdit ? "Quantity" : "Opening qty"} numeric>
+							{formatQty(quantity, unit)}
+						</ReviewRow>
+						{!isEdit && <ReviewRow label="Supplier">{supplierLabel ?? "—"}</ReviewRow>}
+						<ReviewRow label="Unit price" numeric>
+							{unitPrice ? `$${Number(unitPrice).toFixed(2)}` : "—"}
+						</ReviewRow>
+						<ReviewRow label="Cost" numeric>
+							{cost ? `$${Number(cost).toFixed(2)}` : "—"}
+						</ReviewRow>
+						<ReviewRow label="Tax">{taxable ? "Taxable" : "Not taxable"}</ReviewRow>
+						<ReviewRow label="Low stock at" numeric>
+							{lowStockEnabled ? formatQty(Number(lowStockThreshold) || 0, unit) : "Off"}
+						</ReviewRow>
+						{filledAltIds.length > 0 && (
+							<ReviewRow label="Alternate IDs" wide>
+								<span className="font-mono text-xs">{filledAltIds.join(", ")}</span>
+							</ReviewRow>
 						)}
-						{cost && (
-							<div className="flex items-baseline justify-between gap-2 min-w-0">
-								<dt className="text-text-tertiary">Cost</dt>
-								<dd className="text-right tabular-nums text-text-primary">
-									${Number(cost).toFixed(2)}
-								</dd>
-							</div>
-						)}
-						<div className="flex items-baseline justify-between gap-2 min-w-0">
-							<dt className="text-text-tertiary">Tax</dt>
-							<dd className="text-right text-text-primary">
-								{taxable ? "Taxable" : "Not taxable"}
-							</dd>
-						</div>
-						{lowStockEnabled && (
-							<div className="flex items-baseline justify-between gap-2 min-w-0">
-								<dt className="text-text-tertiary">Low stock at</dt>
-								<dd className="text-right tabular-nums text-text-primary">
-									{lowStockThreshold || 0}
-								</dd>
-							</div>
-						)}
-						<div className="flex items-baseline justify-between gap-2 min-w-0">
-							<dt className="text-text-tertiary">Images</dt>
-							<dd className="text-right tabular-nums text-text-primary">{imageUrls.length}</dd>
-						</div>
-						{altIds.filter((s) => s.trim()).length > 0 && (
-							<div className="flex items-baseline justify-between gap-2 min-w-0">
-								<dt className="text-text-tertiary">Alternate IDs</dt>
-								<dd className="text-right tabular-nums text-text-primary">
-									{altIds.filter((s) => s.trim()).length}
-								</dd>
-							</div>
+						{selectedTags.length > 0 && (
+							<ReviewRow label="Tags" wide>
+								<span className="flex flex-wrap justify-end gap-1">
+									{selectedTags.map((t) => (
+										<span
+											key={t.id}
+											title={t.label}
+											className="max-w-48 truncate rounded border border-border px-1.5 py-0.5 text-xs text-text-secondary"
+										>
+											{t.label}
+										</span>
+									))}
+								</span>
+							</ReviewRow>
 						)}
 					</dl>
 
@@ -1249,10 +1353,19 @@ export default function CreateInventoryItem({
 						)}
 
 						<div className="min-w-0">
-							<label className={LABEL}>Name *</label>
+							{/* Hint shares the label row so it never shifts the field below. */}
+							<div className="flex items-start justify-between gap-3 min-w-0">
+								<label className={`${LABEL} shrink-0`}>Name *</label>
+								<NameDuplicateHint
+									key={foldItemName(name)}
+									exact={exactNameDupes}
+									similar={similarNameDupes}
+								/>
+							</div>
 							<input
 								type="text"
-								placeholder="Item Name"
+								placeholder="e.g. Capacitor 45/5 MFD 440V"
+								aria-label="Name"
 								value={name}
 								onChange={(e) =>
 									setName(e.target.value)
@@ -1266,7 +1379,10 @@ export default function CreateInventoryItem({
 
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
-								<label className={LABEL}>SKU</label>
+								<div className="flex items-start justify-between gap-2 min-w-0">
+									<label className={`${LABEL} shrink-0`}>SKU</label>
+									<CodeTakenNotice label="SKU" match={skuDupe} />
+								</div>
 								<input
 									type="text"
 									placeholder="e.g. PVC-ELB-24"
@@ -1285,59 +1401,29 @@ export default function CreateInventoryItem({
 								/>
 								<FieldMessage>{shownErrors.sku}</FieldMessage>
 							</div>
+							{/* Single-valued grouping axis, deliberately not a tag — an item
+							    with three tags couldn't sit in one bucket. */}
 							<div className="min-w-0">
-								<label className={LABEL}>
-									Location
-								</label>
-								<input
-									type="text"
-									placeholder="e.g. A42 - 325"
-									value={location}
-									onChange={(e) =>
-										setLocation(
-											e.target
-												.value
-										)
-									}
-									className={
-										shownErrors.location
-											? INPUT_INVALID
-											: INPUT
-									}
-									aria-invalid={!!shownErrors.location}
+								<label className={LABEL}>Category</label>
+								<SuggestInput
+									value={category}
+									onChange={setCategory}
+									suggestions={categorySuggestions}
+									ariaLabel="Category"
+									placeholder="e.g. Refrigerants"
+									className={shownErrors.category ? INPUT_INVALID : INPUT}
+									aria-invalid={!!shownErrors.category}
 									disabled={isLoading}
 								/>
-								<FieldMessage>{shownErrors.location}</FieldMessage>
+								<FieldMessage>{shownErrors.category}</FieldMessage>
 							</div>
 						</div>
 
-						{/* Single-valued grouping axis, deliberately not a tag — an item
-						    with three tags couldn't sit in one bucket. Datalist steers
-						    toward existing spellings so "Filters"/"filters" don't fragment. */}
 						<div className="min-w-0">
-							<label className={LABEL}>Category</label>
-							<input
-								type="text"
-								list="inventory-category-suggestions"
-								placeholder="e.g. Refrigerants"
-								value={category}
-								onChange={(e) => setCategory(e.target.value)}
-								className={shownErrors.category ? INPUT_INVALID : INPUT}
-								aria-invalid={!!shownErrors.category}
-								disabled={isLoading}
-							/>
-							<FieldMessage>{shownErrors.category}</FieldMessage>
-							{categorySuggestions.length > 0 && (
-								<datalist id="inventory-category-suggestions">
-									{categorySuggestions.map((c) => (
-										<option key={c} value={c} />
-									))}
-								</datalist>
-							)}
-						</div>
-
-						<div className="min-w-0">
-							<label className={LABEL}>Barcode / QR Code</label>
+							<div className="flex items-start justify-between gap-2 min-w-0">
+								<label className={`${LABEL} shrink-0`}>Barcode / QR Code</label>
+								<CodeTakenNotice label="Code" match={barcodeDupe} />
+							</div>
 							<div className="flex items-center gap-1.5">
 								<input
 									type="text"
@@ -1366,9 +1452,12 @@ export default function CreateInventoryItem({
 
 						<div className="min-w-0">
 							<label className={LABEL}>Alternate IDs</label>
-							{altIds.length > 0 && (
-								<div className="grid grid-cols-2 gap-2 lg:gap-3 mb-1.5 min-w-0">
-									{altIds.map((id, i) => (
+							{/* "+ Add ID" is the grid's last cell: it fills the empty second
+							    column of an odd row, and wraps to a new row once that row is full. */}
+							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
+								{altIds.map((id, i) => {
+									const onlyField = altIds.length === 1;
+									return (
 										<div key={i} className="flex items-center gap-1 min-w-0">
 											<input
 												type="text"
@@ -1380,33 +1469,44 @@ export default function CreateInventoryItem({
 														)
 													)
 												}
+												autoFocus={i === focusAltIdx}
+												aria-label={`Alternate ID ${i + 1}`}
 												className={INPUT}
 												disabled={isLoading}
 												placeholder="e.g. MFR-12345"
 											/>
+											{/* The last field is cleared, never removed, so one always remains. */}
 											<button
 												type="button"
 												onClick={() =>
-													setAltIds(altIds.filter((_, j) => j !== i))
+													setAltIds(
+														onlyField
+															? [""]
+															: altIds.filter((_, j) => j !== i)
+													)
 												}
-												disabled={isLoading}
-												aria-label="Remove"
-												className="h-[34px] w-[34px] shrink-0 flex items-center justify-center rounded border border-border text-text-muted hover:text-error hover:border-error transition-colors"
+												disabled={isLoading || (onlyField && !id)}
+												aria-label={onlyField ? "Clear alternate ID" : "Remove alternate ID"}
+												title={onlyField ? "Clear" : "Remove"}
+												className="h-[34px] w-[34px] shrink-0 flex items-center justify-center rounded border border-border text-text-muted hover:text-error hover:border-error transition-colors disabled:opacity-40 disabled:pointer-events-none"
 											>
 												<Trash2 size={14} />
 											</button>
 										</div>
-									))}
-								</div>
-							)}
-							<button
-								type="button"
-								onClick={() => setAltIds([...altIds, ""])}
-								disabled={isLoading}
-								className="text-xs text-primary hover:underline"
-							>
-								+ Add ID
-							</button>
+									);
+								})}
+								<button
+									type="button"
+									onClick={() => {
+										setFocusAltIdx(altIds.length);
+										setAltIds([...altIds, ""]);
+									}}
+									disabled={isLoading}
+									className="h-[34px] rounded border border-dashed border-border text-xs font-medium text-primary hover:border-primary hover:bg-primary/5 transition-colors"
+								>
+									+ Add ID
+								</button>
+							</div>
 						</div>
 
 						<div className="min-w-0">
@@ -1433,7 +1533,7 @@ export default function CreateInventoryItem({
 						<div className="min-w-0">
 							<label className={LABEL}>Tags</label>
 							{allTags.length === 0 ? (
-								<p className="text-xs text-muted mt-0.5">
+								<p className="text-xs text-text-muted mt-0.5">
 									No tags yet — create some from the inventory page.
 								</p>
 							) : (
@@ -1452,10 +1552,14 @@ export default function CreateInventoryItem({
 													)
 												}
 												disabled={isLoading}
-												className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border transition-colors ${
+												// Capped width: an uncapped long tag fills a whole row
+												// and strands the next alphabetical tag alone below it.
+												title={tag.label}
+												aria-pressed={selected}
+												className={`inline-block max-w-64 truncate px-2 py-0.5 rounded text-xs font-medium border transition-colors ${
 													selected
 														? "bg-primary-bg border-primary text-primary-text"
-														: "bg-base border-border text-muted hover:border-border-strong hover:text-secondary"
+														: "bg-base border-border text-text-muted hover:border-border-strong hover:text-text-secondary"
 												}`}
 											>
 												{tag.label}
@@ -1470,245 +1574,280 @@ export default function CreateInventoryItem({
 
 			case 2:
 				return (
-					<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
+					<div className="space-y-3 min-w-0">
 						<StepErrorSummary errors={shownErrors} />
 
-						<div className="grid grid-cols-4 gap-2 lg:gap-3 min-w-0">
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Quantity
-								</label>
-								{quantityReadOnly ? (
-									// Derived from the stock ledger, so this points at the
-									// endpoint that can actually move it instead of
-									// accepting input the server would discard.
-									<>
-										<div
-											className={`${INPUT} flex items-center justify-between gap-2 cursor-default select-none`}
-											aria-label="Quantity"
-											aria-readonly="true"
-										>
-											<span className="tabular-nums">
-												{quantity}
-											</span>
-											<Lock
-												size={12}
-												className="text-text-faint flex-shrink-0"
-												aria-hidden
-											/>
-										</div>
-										<p className="text-[10px] text-text-muted mt-1">
-											{quantityEscapeHatch}
-										</p>
-									</>
-								) : (
-									<>
-										<input
-											type="number"
-											min="0"
-											aria-label="Quantity"
-											value={quantity}
-											onChange={(e) =>
-												setQuantity(
-													Math.max(
-														0,
-														Number(
-															e
-																.target
-																.value
+						<section className={PANEL} aria-labelledby="inv-stock-heading">
+							<h3 id="inv-stock-heading" className={PANEL_TITLE}>
+								Stock
+							</h3>
+							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
+								<div className="min-w-0">
+									<label className={LABEL}>
+										{isEdit ? "Quantity" : "Opening quantity"}
+									</label>
+									{quantityReadOnly ? (
+										// Derived from the stock ledger, so this points at the
+										// endpoint that can actually move it instead of
+										// accepting input the server would discard.
+										<>
+											<div
+												className={`${INPUT} flex items-center justify-between gap-2 cursor-default select-none`}
+												aria-label="Quantity"
+												aria-readonly="true"
+											>
+												<span className="tabular-nums">
+													{quantity}
+												</span>
+												<Lock
+													size={12}
+													className="text-text-faint flex-shrink-0"
+													aria-hidden
+												/>
+											</div>
+											<p className="text-[10px] text-text-muted mt-1">
+												{quantityEscapeHatch}
+											</p>
+										</>
+									) : (
+										<>
+											<input
+												type="number"
+												min="0"
+												aria-label="Quantity"
+												value={quantity}
+												onChange={(e) =>
+													setQuantity(
+														Math.max(
+															0,
+															Number(
+																e
+																	.target
+																	.value
+															)
 														)
 													)
-												)
-											}
-											className={
-												shownErrors.quantity
-													? INPUT_INVALID
-													: INPUT
-											}
-											aria-invalid={!!shownErrors.quantity}
-											disabled={isLoading}
-										/>
-										<FieldMessage>
-											{shownErrors.quantity}
-										</FieldMessage>
-									</>
-								)}
-							</div>
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Unit
-								</label>
-								{/* A legacy unit can't sit in the select: a native
-								    <select> whose value matches no option falls back
-								    to its first option, which would SHOW "Each" over a
-								    stored "skein". So the raw value is shown as-is, and
-								    the select only appears once the user asks to pick —
-								    the stored unit stays untouched until then. */}
-								{legacyUnit && !unitChanged && existingItem ? (
-									<>
-										<div className="flex items-center gap-2">
-											<div
-												className="flex-1 min-w-0 h-[34px] px-2.5 flex items-center rounded border border-border bg-surface text-sm lg:text-base text-text-primary truncate"
-												title={existingItem.unit}
-												aria-label="Unit of measure (legacy)"
-											>
-												{existingItem.unit}
-											</div>
-											<button
-												type="button"
-												onClick={() => setUnit(DEFAULT_UNIT_CODE)}
+												}
+												className={
+													shownErrors.quantity
+														? INPUT_INVALID
+														: INPUT
+												}
+												aria-invalid={!!shownErrors.quantity}
 												disabled={isLoading}
-												className="shrink-0 text-xs font-medium text-primary hover:underline disabled:opacity-50"
-											>
-												Choose a catalog unit
-											</button>
-										</div>
-										<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
-											Legacy unit “{existingItem.unit}” — choose a catalog
-											unit. It isn’t in the unit catalog, so it stays
-											exactly as stored until you pick one.
-										</p>
-									</>
-								) : (
-									<UnitSelect
-										value={unit as UnitCode}
-										onChange={setUnit}
-										disabled={isLoading}
-									/>
-								)}
-								{/* Informational only, not a block: the ledger keeps each
-								    movement's original unit, but totals spanning the
-								    change can't be summed across units. */}
-								{unitChanged && (
-									<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
-										Past movements stay recorded in{" "}
-										{unitLabel(existingItem?.unit)}
-										. Usage and stock totals that
-										span the change will read as
-										mixed units instead of a total,
-										until the whole range shares one
-										unit.
-										{legacyUnit && existingItem && (
-											<>
-												{" "}
+											/>
+											<FieldMessage>
+												{shownErrors.quantity}
+											</FieldMessage>
+										</>
+									)}
+								</div>
+								<div className="min-w-0">
+									<label className={LABEL}>
+										Unit
+									</label>
+									{/* A legacy unit can't sit in the select: a native
+									    <select> whose value matches no option falls back
+									    to its first option, which would SHOW "Each" over a
+									    stored "skein". So the raw value is shown as-is, and
+									    the select only appears once the user asks to pick —
+									    the stored unit stays untouched until then. */}
+									{legacyUnit && !unitChanged && existingItem ? (
+										<>
+											<div className="flex items-center gap-2">
+												<div
+													className="flex-1 min-w-0 h-[34px] px-2.5 flex items-center rounded border border-border bg-surface text-sm lg:text-base text-text-primary truncate"
+													title={existingItem.unit}
+													aria-label="Unit of measure (legacy)"
+												>
+													{existingItem.unit}
+												</div>
 												<button
 													type="button"
-													onClick={() => setUnit(seededUnit)}
+													onClick={() => setUnit(DEFAULT_UNIT_CODE)}
 													disabled={isLoading}
-													className="font-medium text-primary hover:underline disabled:opacity-50"
+													className="shrink-0 text-xs font-medium text-primary hover:underline disabled:opacity-50"
 												>
-													Keep “{existingItem.unit}”
+													Choose a catalog unit
 												</button>
-											</>
-										)}
-									</p>
-								)}
-								{/* Decision 5: stock on hand is re-read in the new unit,
-								    not converted. The server refuses the change without
-								    this flag, so the checkbox is the form's way of asking
-								    the question before the server has to. */}
-								{showUnitAcknowledgement && (
-									<label className="mt-2 flex items-start gap-2 rounded-lg border border-warning-border bg-warning-bg px-3 py-2 text-xs text-text-primary cursor-pointer">
-										<input
-											type="checkbox"
-											checked={acknowledgeUnitChange}
-											onChange={(e) => setAcknowledgeUnitChange(e.target.checked)}
+											</div>
+											<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
+												Legacy unit “{existingItem.unit}” — choose a catalog
+												unit. It isn’t in the unit catalog, so it stays
+												exactly as stored until you pick one.
+											</p>
+										</>
+									) : (
+										<UnitSelect
+											value={unit as UnitCode}
+											onChange={setUnit}
 											disabled={isLoading}
-											className="mt-0.5 h-3.5 w-3.5 rounded border-border bg-base text-primary focus:ring-primary cursor-pointer"
 										/>
-										<span>
-											I understand the on-hand quantity ({onHandForUnitChange}) will now be read in{" "}
-											{unitLabel(unit)}.
-										</span>
-									</label>
-								)}
+									)}
+									{/* Informational only, not a block: the ledger keeps each
+									    movement's original unit, but totals spanning the
+									    change can't be summed across units. */}
+									{unitChanged && (
+										<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
+											Past movements stay recorded in{" "}
+											{unitLabel(existingItem?.unit)}
+											. Usage and stock totals that
+											span the change will read as
+											mixed units instead of a total,
+											until the whole range shares one
+											unit.
+											{legacyUnit && existingItem && (
+												<>
+													{" "}
+													<button
+														type="button"
+														onClick={() => setUnit(seededUnit)}
+														disabled={isLoading}
+														className="font-medium text-primary hover:underline disabled:opacity-50"
+													>
+														Keep “{existingItem.unit}”
+													</button>
+												</>
+											)}
+										</p>
+									)}
+									{/* Decision 5: stock on hand is re-read in the new unit,
+									    not converted. The server refuses the change without
+									    this flag, so the checkbox is the form's way of asking
+									    the question before the server has to. */}
+									{showUnitAcknowledgement && (
+										<label className="mt-2 flex items-start gap-2 rounded-lg border border-warning-border bg-warning-bg px-3 py-2 text-xs text-text-primary cursor-pointer">
+											<input
+												type="checkbox"
+												checked={acknowledgeUnitChange}
+												onChange={(e) => setAcknowledgeUnitChange(e.target.checked)}
+												disabled={isLoading}
+												className="mt-0.5 h-3.5 w-3.5 rounded border-border bg-base text-primary focus:ring-primary cursor-pointer"
+											/>
+											<span>
+												I understand the on-hand quantity ({onHandForUnitChange}) will now be read in{" "}
+												{unitLabel(unit)}.
+											</span>
+										</label>
+									)}
+								</div>
 							</div>
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Unit Price ($)
-								</label>
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									placeholder="0.00"
-									value={unitPrice}
-									onChange={(e) =>
-										setUnitPrice(
-											e.target
-												.value
-										)
-									}
-									className={
-										shownErrors.unitPrice
-											? INPUT_INVALID
-											: INPUT
-									}
-									aria-invalid={!!shownErrors.unitPrice}
-									disabled={isLoading}
-								/>
-								<FieldMessage>{shownErrors.unitPrice}</FieldMessage>
-							</div>
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Cost ($)
-								</label>
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									placeholder="0.00"
-									value={cost}
-									onChange={(e) =>
-										setCost(
-											e.target
-												.value
-										)
-									}
-									className={
-										shownErrors.cost ? INPUT_INVALID : INPUT
-									}
-									aria-invalid={!!shownErrors.cost}
-									disabled={isLoading}
-								/>
-								<FieldMessage>{shownErrors.cost}</FieldMessage>
-							</div>
-							<div className="col-span-4 min-w-0 lg:col-span-2">
-								<label className="flex cursor-pointer items-center gap-2 text-sm text-text-primary lg:mt-6">
-									<input
-										type="checkbox"
-										checked={taxable}
-										onChange={(e) => setTaxable(e.target.checked)}
-										disabled={isLoading}
-										className="h-3.5 w-3.5 cursor-pointer rounded border-border bg-base text-primary focus:ring-primary"
-									/>
-									Taxable
-								</label>
-								{taxable && (
-									<p className="text-xs text-text-muted">New lines with this item start taxable.</p>
-								)}
-							</div>
-						</div>
 
-						{/* Only on create with stock arriving: an edit moves nothing, so
-						    there is no receipt to attribute to a vendor. */}
-						{!isEdit && quantity > 0 && (
-							<div className="min-w-0 max-w-sm">
-								<SupplierPicker
-									value={openingSupplier}
-									onChange={setOpeningSupplier}
-									label="Supplier (optional)"
-									disabled={isLoading}
-								/>
-								<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
-									Who the opening {unitLabel(unit, quantity)} came from.
-									Recorded on the receipt, not on the item.
-								</p>
+							{/* Location sits with stock: it's where the units on hand live.
+							    The supplier is create-only — on an existing item it's managed
+							    from the item's page — and shown at any quantity, since a
+							    zero-stock item is usually a reference entry. */}
+							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
+								<div className="min-w-0">
+									<label className={LABEL}>Location</label>
+									<SuggestInput
+										value={location}
+										onChange={setLocation}
+										suggestions={locationSuggestions}
+										ariaLabel="Location"
+										placeholder="e.g. Warehouse — Shelf B3"
+										className={shownErrors.location ? INPUT_INVALID : INPUT}
+										aria-invalid={!!shownErrors.location}
+										disabled={isLoading}
+									/>
+									<FieldMessage>{shownErrors.location}</FieldMessage>
+								</div>
+								{!isEdit && (
+									<div className="min-w-0">
+										<SupplierPicker
+											value={openingSupplier}
+											onChange={setOpeningSupplier}
+											label="Supplier"
+											placeholder="Search or add a supplier"
+											disabled={isLoading}
+										/>
+										<p className="mt-1 text-[11px] leading-relaxed text-text-muted">
+											{quantity > 0
+												? `Saved as preferred, and on the receipt for the opening ${unitLabel(unit, quantity)}.`
+												: "Saved as this item’s preferred supplier."}
+										</p>
+									</div>
+								)}
 							</div>
-						)}
+						</section>
+
+						<section className={PANEL} aria-labelledby="inv-pricing-heading">
+							<h3 id="inv-pricing-heading" className={PANEL_TITLE}>
+								Pricing
+							</h3>
+							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
+								<div className="min-w-0">
+									<label className={LABEL}>
+										Unit Price ($)
+									</label>
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										placeholder="0.00"
+										value={unitPrice}
+										onChange={(e) =>
+											setUnitPrice(
+												e.target
+													.value
+											)
+										}
+										className={
+											shownErrors.unitPrice
+												? INPUT_INVALID
+												: INPUT
+										}
+										aria-invalid={!!shownErrors.unitPrice}
+										disabled={isLoading}
+									/>
+									<FieldMessage>{shownErrors.unitPrice}</FieldMessage>
+								</div>
+								<div className="min-w-0">
+									<label className={LABEL}>
+										Cost ($)
+									</label>
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										placeholder="0.00"
+										value={cost}
+										onChange={(e) =>
+											setCost(
+												e.target
+													.value
+											)
+										}
+										className={
+											shownErrors.cost ? INPUT_INVALID : INPUT
+										}
+										aria-invalid={!!shownErrors.cost}
+										disabled={isLoading}
+									/>
+									<FieldMessage>{shownErrors.cost}</FieldMessage>
+								</div>
+							</div>
+							<div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
+								<div className="min-w-0">
+									<p className="text-sm font-medium text-text-primary">Taxable</p>
+									<p id="inv-taxable-hint" className="text-xs text-text-muted">
+										{taxable
+											? "New lines with this item start taxable."
+											: "New lines with this item start non-taxable."}
+									</p>
+								</div>
+								<ToggleSwitch
+									checked={taxable}
+									onChange={() => setTaxable((prev) => !prev)}
+									disabled={isLoading}
+									ariaLabel="Taxable"
+									ariaDescribedBy="inv-taxable-hint"
+								/>
+							</div>
+						</section>
 
 						{showTrackingControls && (
-							<div className="border border-border rounded-lg p-3 space-y-3">
+							<div className={PANEL}>
 								<div className="flex items-center justify-between">
 									<label className="text-sm font-medium text-text-primary">
 										Track by Serial Number
@@ -1828,7 +1967,7 @@ export default function CreateInventoryItem({
 							</div>
 						)}
 
-						<div className="border border-border rounded-lg p-3 space-y-3">
+						<div className={PANEL}>
 							<div className="flex items-center justify-between">
 								<label className="text-sm font-medium text-text-primary">
 									Low Stock Alert
@@ -1836,6 +1975,8 @@ export default function CreateInventoryItem({
 								<ToggleSwitch
 									checked={lowStockEnabled}
 									onChange={() => setLowStockEnabled(!lowStockEnabled)}
+									disabled={isLoading}
+									ariaLabel="Low stock alert"
 								/>
 							</div>
 
@@ -1883,6 +2024,8 @@ export default function CreateInventoryItem({
 										<ToggleSwitch
 											checked={alertEmailsEnabled}
 											onChange={() => setAlertEmailsEnabled(!alertEmailsEnabled)}
+											disabled={isLoading}
+											ariaLabel="Email alerts"
 										/>
 									</div>
 

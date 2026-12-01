@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { render } from "../../../test/testUtils";
 import CreateInventoryItem from "../CreateInventoryItem";
@@ -20,13 +20,21 @@ const mockCreateMutateAsync = vi.fn();
 const mockUpdateMutateAsync = vi.fn();
 const mockUploadMutateAsync = vi.fn();
 const mockSetTagsMutateAsync = vi.fn();
+// Tag list for the Tags field; empty unless a test sets it.
+let mockTags: { id: string; label: string }[] = [];
+// Returns the useInventoryDuplicateCheck result; default (beforeEach) is no data.
+const mockDuplicateCheck = vi.fn();
 
 vi.mock("../../../hooks/useInventory", () => ({
 	useCreateInventoryItemMutation: () => ({ mutateAsync: mockCreateMutateAsync, isPending: false }),
 	useUpdateInventoryItemMutation: () => ({ mutateAsync: mockUpdateMutateAsync, isPending: false }),
 	useUploadInventoryImageMutation: () => ({ mutateAsync: mockUploadMutateAsync, isPending: false }),
-	useInventoryTagsQuery: () => ({ data: [] }),
+	useInventoryTagsQuery: () => ({ data: mockTags }),
 	useSetItemTagsMutation: () => ({ mutateAsync: mockSetTagsMutateAsync, isPending: false }),
+	useInventoryDuplicateCheck: (...args: unknown[]) => mockDuplicateCheck(...args),
+	useInventoryFieldValues: (field: string) => ({
+		data: field === "category" ? ["Electrical", "Refrigerants"] : ["Parts Room — Bin C8", "Warehouse — Shelf B3"],
+	}),
 }));
 
 const mockEnsureCodeMutateAsync = vi.fn();
@@ -123,6 +131,11 @@ vi.mock("../SupplierPicker", () => ({
 	),
 }));
 
+// Supplier names for the review summary; the picker itself is stubbed above.
+vi.mock("../../../hooks/useSuppliers", () => ({
+	useSuppliers: () => ({ data: [{ id: "sup-1", name: "Ferguson HVAC Supply" }] }),
+}));
+
 vi.mock("../tracking/BatchCaptureFields", () => ({
 	default: ({ itemId, onChange }: BatchCaptureFieldsProps) => (
 		<div data-testid="batch-capture" data-item-id={itemId}>
@@ -166,14 +179,15 @@ function makeItem(overrides: Partial<InventoryItem> = {}): InventoryItem {
 }
 
 async function fillBasicsAndAdvance(name: string) {
-	await userEvent.type(screen.getByPlaceholderText("Item Name"), name);
-	await userEvent.type(screen.getByPlaceholderText("e.g. A42 - 325"), "A1-100");
+	await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), name);
 	await userEvent.click(screen.getByRole("button", { name: "Next" }));
 }
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	mockEligibilityQuery.mockReturnValue({ data: undefined, isLoading: false });
+	mockDuplicateCheck.mockReturnValue({ data: undefined });
+	mockTags = [];
 });
 
 // Blank required fields must be caught before Submit, not surfaced as a server error.
@@ -188,14 +202,14 @@ describe("step gating", () => {
 		expect(screen.queryByText("Location is required.")).not.toBeInTheDocument();
 		// Still on Basics — step 2's Quantity never mounted.
 		expect(screen.queryByLabelText("Quantity")).not.toBeInTheDocument();
-		expect(screen.getByPlaceholderText("Item Name")).toHaveAttribute("aria-invalid", "true");
+		expect(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V")).toHaveAttribute("aria-invalid", "true");
 	});
 
 	it("advances once the step 1 errors are fixed, with no location", async () => {
 		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
 
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
-		await userEvent.type(screen.getByPlaceholderText("Item Name"), "Widget");
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Widget");
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(await screen.findByLabelText("Quantity")).toBeInTheDocument();
@@ -209,8 +223,8 @@ describe("step gating", () => {
 
 		// Switch order on this step: serial, batch, low-stock, then email alerts
 		// once low-stock is on.
-		await userEvent.click(screen.getAllByRole("switch")[2]);
-		await userEvent.click(screen.getAllByRole("switch")[3]);
+		await userEvent.click(screen.getByRole("switch", { name: "Low stock alert" }));
+		await userEvent.click(screen.getByRole("switch", { name: "Email alerts" }));
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
@@ -234,8 +248,7 @@ describe("step gating", () => {
 	it("catches an over-long name on the step that owns it, before any write", async () => {
 		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
 
-		const nameInput = screen.getByPlaceholderText("Item Name");
-		await userEvent.type(screen.getByPlaceholderText("e.g. A42 - 325"), "A1-100");
+		const nameInput = screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V");
 		// paste, not type: 256 keystrokes is a slow test for no extra coverage.
 		await userEvent.click(nameInput);
 		await userEvent.paste("x".repeat(256));
@@ -260,7 +273,7 @@ describe("step gating", () => {
 	it("holds an edit on the step whose required field was cleared", async () => {
 		render(<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem()} />);
 
-		await userEvent.clear(screen.getByPlaceholderText("Item Name"));
+		await userEvent.clear(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"));
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(screen.getByText("Name is required.")).toBeInTheDocument();
@@ -489,7 +502,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		await fillBasicsAndAdvance("Braze Rod");
 
 		// Switch order: serial, batch, low-stock (see the email-gating test above).
-		await userEvent.click(screen.getAllByRole("switch")[2]);
+		await userEvent.click(screen.getByRole("switch", { name: "Low stock alert" }));
 		await userEvent.type(screen.getByPlaceholderText("e.g. 10"), "2.5");
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
@@ -503,7 +516,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
 		await fillBasicsAndAdvance("Braze Rod");
 
-		await userEvent.click(screen.getAllByRole("switch")[2]);
+		await userEvent.click(screen.getByRole("switch", { name: "Low stock alert" }));
 		await userEvent.type(screen.getByPlaceholderText("e.g. 10"), "2.505");
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
@@ -517,7 +530,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
 		await fillBasicsAndAdvance("Braze Rod");
 
-		await userEvent.click(screen.getAllByRole("switch")[2]);
+		await userEvent.click(screen.getByRole("switch", { name: "Low stock alert" }));
 		await userEvent.type(screen.getByPlaceholderText("e.g. 10"), "-1");
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
@@ -656,7 +669,7 @@ describe("edit — form seeding", () => {
 		const { rerender } = render(
 			<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem()} />,
 		);
-		const nameInput = screen.getByPlaceholderText("Item Name");
+		const nameInput = screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V");
 		expect(nameInput).toHaveValue("Widget");
 
 		await userEvent.clear(nameInput);
@@ -670,15 +683,15 @@ describe("edit — form seeding", () => {
 				existingItem={makeItem({ updated_at: "2026-01-01T00:00:01.000Z" })}
 			/>,
 		);
-		expect(screen.getByPlaceholderText("Item Name")).toHaveValue("Widget Renamed");
+		expect(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V")).toHaveValue("Widget Renamed");
 	});
 
 	it("re-seeds when the drawer is pointed at a different item", async () => {
 		const { rerender } = render(
 			<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem()} />,
 		);
-		await userEvent.type(screen.getByPlaceholderText("Item Name"), " X");
-		expect(screen.getByPlaceholderText("Item Name")).toHaveValue("Widget X");
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), " X");
+		expect(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V")).toHaveValue("Widget X");
 
 		rerender(
 			<CreateInventoryItem
@@ -687,7 +700,7 @@ describe("edit — form seeding", () => {
 				existingItem={makeItem({ id: "item-2", name: "Gadget" })}
 			/>,
 		);
-		expect(screen.getByPlaceholderText("Item Name")).toHaveValue("Gadget");
+		expect(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V")).toHaveValue("Gadget");
 	});
 });
 
@@ -935,5 +948,334 @@ describe("taxable flag", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 		await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
 		expect(mockUpdateMutateAsync.mock.calls[0][0].data.taxable).toBe(false);
+	});
+});
+
+const dupe = (id: string, name: string, extra: { is_active?: boolean; sku?: string } = {}) => ({
+	id,
+	name,
+	sku: extra.sku ?? null,
+	is_active: extra.is_active ?? true,
+	provisional: false,
+});
+
+describe("duplicate warnings", () => {
+	it("warns on an exact name match with a new-tab link, without blocking Next", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: { exact_name: [dupe("item-x", "copper elbow")], similar_name: [], sku: null, barcode: null },
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper  Elbow");
+		expect(screen.getByText(/Already exists:/)).toBeInTheDocument();
+		const link = screen.getByRole("link", { name: "copper elbow" });
+		expect(link).toHaveAttribute("href", "/dispatch/inventory/items/item-x");
+		expect(link).toHaveAttribute("target", "_blank");
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.getByRole("heading", { name: "Pricing" })).toBeInTheDocument();
+	});
+
+	it("drops an exact match that no longer equals the typed name", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: { exact_name: [dupe("item-x", "Copper Elbow")], similar_name: [], sku: null, barcode: null },
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow 3/4");
+		expect(screen.queryByText(/Already exists/)).not.toBeInTheDocument();
+	});
+
+	it("lists similar items and labels archived ones", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: {
+				exact_name: [],
+				similar_name: [dupe("a", "Copper Elbow 3/4in", { is_active: false })],
+				sku: null,
+				barcode: null,
+			},
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow 3/4");
+		expect(screen.getByText("Similar:")).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: "Copper Elbow 3/4in (archived)" })).toBeInTheDocument();
+	});
+
+	const threeSimilar = {
+		exact_name: [],
+		similar_name: [
+			dupe("a", "Copper Elbow 3/4in"),
+			dupe("b", "Copper Elbow 3/4 Long", { sku: "CE-34L" }),
+			{ ...dupe("c", "Copper Elbow 3/4 Street"), provisional: true },
+		],
+		sku: null,
+		barcode: null,
+	};
+
+	it("opens every similar match from '+N more', with SKU and status", async () => {
+		mockDuplicateCheck.mockReturnValue({ data: threeSimilar });
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow 3/4");
+		expect(screen.queryByRole("link", { name: "Copper Elbow 3/4 Long" })).not.toBeInTheDocument();
+		const more = screen.getByRole("button", { name: "+2 more" });
+		expect(more).toHaveAttribute("aria-expanded", "false");
+		await userEvent.click(more);
+		expect(more).toHaveAttribute("aria-expanded", "true");
+		const panel = screen.getByRole("group", { name: "Possible duplicates" });
+		expect(within(panel).getAllByRole("link")).toHaveLength(3);
+		expect(within(panel).getByRole("link", { name: "Copper Elbow 3/4 Long" })).toHaveAttribute(
+			"href",
+			"/dispatch/inventory/items/b",
+		);
+		expect(within(panel).getByText("CE-34L")).toBeInTheDocument();
+		expect(within(panel).getByText("Pending review")).toBeInTheDocument();
+	});
+
+	it("closes the panel on Escape (not the wizard) and on an outside click", async () => {
+		mockDuplicateCheck.mockReturnValue({ data: threeSimilar });
+		const onClose = vi.fn();
+		render(<CreateInventoryItem isOpen onClose={onClose} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow 3/4");
+		await userEvent.click(screen.getByRole("button", { name: "+2 more" }));
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("group", { name: "Possible duplicates" })).not.toBeInTheDocument();
+		expect(onClose).not.toHaveBeenCalled();
+		await userEvent.click(screen.getByRole("button", { name: "+2 more" }));
+		await userEvent.click(screen.getByPlaceholderText("e.g. PVC-ELB-24"));
+		expect(screen.queryByRole("group", { name: "Possible duplicates" })).not.toBeInTheDocument();
+	});
+
+	it("lists exact and similar matches under separate headings", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: {
+				exact_name: [dupe("x", "Copper Elbow")],
+				similar_name: [dupe("y", "Copper Elbow 1/2")],
+				sku: null,
+				barcode: null,
+			},
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow");
+		await userEvent.click(screen.getByRole("button", { name: "+1 more" }));
+		const panel = screen.getByRole("group", { name: "Possible duplicates" });
+		expect(within(panel).getByText("Same name")).toBeInTheDocument();
+		expect(within(panel).getByText("Similar")).toBeInTheDocument();
+	});
+
+	it("shows no '+N more' button for a single match", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: { exact_name: [], similar_name: [dupe("a", "Copper Elbow 3/4in")], sku: null, barcode: null },
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Copper Elbow 3/4");
+		expect(screen.queryByRole("button", { name: /more/ })).not.toBeInTheDocument();
+	});
+
+	it("flags a SKU another item already uses", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: { exact_name: [], similar_name: [], sku: dupe("s", "Filter", { sku: "FLT-1" }), barcode: null },
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. PVC-ELB-24"), "flt-1");
+		expect(screen.getByText("Used by")).toBeInTheDocument();
+	});
+
+	it("repeats the exact-name warning on the review step", async () => {
+		mockDuplicateCheck.mockReturnValue({
+			data: { exact_name: [dupe("item-x", "Widget")], similar_name: [], sku: null, barcode: null },
+		});
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await fillBasicsAndAdvance("Widget");
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.getByText(/An item with this name already exists/)).toBeInTheDocument();
+	});
+
+	it("doesn't check an unchanged name on edit, and excludes the item itself", async () => {
+		mockUpdateMutateAsync.mockResolvedValue(makeItem());
+		const item = makeItem();
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={item} />);
+		const [fields] = mockDuplicateCheck.mock.calls.at(-1)!;
+		expect(fields).toMatchObject({ name: "", exclude_id: item.id });
+	});
+});
+
+describe("alternate IDs", () => {
+	it("starts with one empty field and an Add tile", () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		expect(screen.getByLabelText("Alternate ID 1")).toHaveValue("");
+		expect(screen.queryByLabelText("Alternate ID 2")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Clear alternate ID" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "+ Add ID" })).toBeInTheDocument();
+	});
+
+	it("clears, not removes, the only field", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByLabelText("Alternate ID 1"), "MFR-1");
+		await userEvent.click(screen.getByRole("button", { name: "Clear alternate ID" }));
+		expect(screen.getByLabelText("Alternate ID 1")).toHaveValue("");
+	});
+
+	it("adds a focused field and removes one of several", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByLabelText("Alternate ID 1"), "MFR-1");
+		await userEvent.click(screen.getByRole("button", { name: "+ Add ID" }));
+		expect(screen.getByLabelText("Alternate ID 2")).toHaveFocus();
+		await userEvent.keyboard("MFR-2");
+		const removes = screen.getAllByRole("button", { name: "Remove alternate ID" });
+		expect(removes).toHaveLength(2);
+		await userEvent.click(removes[0]);
+		expect(screen.getByLabelText("Alternate ID 1")).toHaveValue("MFR-2");
+		expect(screen.queryByLabelText("Alternate ID 2")).not.toBeInTheDocument();
+	});
+
+	it("seeds an edit with no alternate IDs with one empty field and sends none", async () => {
+		mockUpdateMutateAsync.mockResolvedValue(makeItem());
+		mockSetTagsMutateAsync.mockResolvedValue(undefined);
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem({ alt_ids: [] })} />);
+		expect(screen.getByLabelText("Alternate ID 1")).toHaveValue("");
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
+		expect(mockUpdateMutateAsync.mock.calls[0][0].data.alt_ids).toEqual([]);
+	});
+});
+
+describe("supplier on create", () => {
+	it("offers the supplier at quantity 0 and sends it with the create", async () => {
+		mockCreateMutateAsync.mockResolvedValue(makeItem({ id: "item-9", name: "Ref" }));
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await fillBasicsAndAdvance("Ref");
+		expect(screen.getByText("Saved as this item’s preferred supplier.")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Pick Supplier" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Create Item" }));
+		await waitFor(() => expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1));
+		expect(mockCreateMutateAsync.mock.calls[0][0]).toMatchObject({
+			quantity: 0,
+			supplier_name: "Ferguson",
+		});
+	});
+
+	it("isn't offered on edit", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem()} />);
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.queryByRole("button", { name: "Pick Supplier" })).not.toBeInTheDocument();
+	});
+});
+
+describe("category and location suggestions", () => {
+	it("suggests categories as you type and takes a picked one", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		const input = screen.getByRole("combobox", { name: "Category" });
+		await userEvent.type(input, "ref");
+		const list = screen.getByRole("listbox", { name: "Category suggestions" });
+		expect(within(list).getAllByRole("option")).toHaveLength(1);
+		await userEvent.click(within(list).getByRole("option", { name: "Refrigerants" }));
+		expect(input).toHaveValue("Refrigerants");
+	});
+
+	it("keeps free text that matches no suggestion", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		const input = screen.getByRole("combobox", { name: "Category" });
+		await userEvent.type(input, "Ductwork");
+		expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+		expect(input).toHaveValue("Ductwork");
+	});
+
+	it("picks with the keyboard, and Escape closes only the list", async () => {
+		const onClose = vi.fn();
+		render(<CreateInventoryItem isOpen onClose={onClose} />);
+		const input = screen.getByRole("combobox", { name: "Category" });
+		await userEvent.click(input);
+		await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+		expect(input).toHaveValue("Refrigerants");
+		await userEvent.clear(input);
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
+	it("asks for location on step 2, with suggestions, and validates it there", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
+		await fillBasicsAndAdvance("Widget");
+		const input = screen.getByRole("combobox", { name: "Location" });
+		await userEvent.type(input, "shelf");
+		await userEvent.click(screen.getByRole("option", { name: "Warehouse — Shelf B3" }));
+		expect(input).toHaveValue("Warehouse — Shelf B3");
+		await userEvent.clear(input);
+		await userEvent.click(input);
+		await userEvent.paste("x".repeat(256));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(
+			screen.getByText("Location must be 255 characters or fewer — currently 256."),
+		).toBeInTheDocument();
+	});
+});
+
+describe("tags", () => {
+	it("caps a long tag's width but keeps its full label, and toggles it", async () => {
+		const long = "MAXLEN TAG — Warranty Claim Documentation Required Before Return";
+		mockTags = [
+			{ id: "t1", label: long },
+			{ id: "t2", label: "Refrigerant" },
+		];
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		const chip = screen.getByRole("button", { name: long });
+		expect(chip).toHaveAttribute("title", long);
+		expect(chip.className).toMatch(/max-w-64/);
+		expect(chip.className).toMatch(/truncate/);
+		expect(chip).toHaveAttribute("aria-pressed", "false");
+		await userEvent.click(chip);
+		expect(chip).toHaveAttribute("aria-pressed", "true");
+		// Theme tokens, not the undefined bare `text-muted`.
+		expect(screen.getByRole("button", { name: "Refrigerant" }).className).toMatch(/text-text-muted/);
+	});
+});
+
+describe("review step", () => {
+	it("summarises every field, with blanks as a dash", async () => {
+		mockTags = [{ id: "t1", label: "Electrical" }];
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+		await userEvent.type(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"), "Widget");
+		await userEvent.type(screen.getByRole("combobox", { name: "Category" }), "Ductwork");
+		await userEvent.type(screen.getByLabelText("Alternate ID 1"), "MFR-9");
+		await userEvent.click(screen.getByRole("button", { name: "Electrical" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Pick Supplier" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+
+		const row = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling;
+		expect(row("Category")).toHaveTextContent("Ductwork");
+		expect(row("Location")).toHaveTextContent("—");
+		expect(row("Supplier")).toHaveTextContent("Ferguson (new)");
+		expect(row("Unit price")).toHaveTextContent("—");
+		expect(row("Low stock at")).toHaveTextContent("Off");
+		expect(row("Alternate IDs")).toHaveTextContent("MFR-9");
+		expect(row("Tags")).toHaveTextContent("Electrical");
+	});
+
+	it("shows no supplier row on edit", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} existingItem={makeItem()} />);
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.queryByText("Supplier", { selector: "dt" })).not.toBeInTheDocument();
+		expect(screen.getByText("Quantity", { selector: "dt" })).toBeInTheDocument();
+	});
+
+	it("marks the first image as cover and removes images by keyboard-reachable buttons", async () => {
+		render(
+			<CreateInventoryItem
+				isOpen
+				onClose={vi.fn()}
+				existingItem={makeItem({ image_urls: ["https://img/a.jpg", "https://img/b.jpg"] })}
+			/>,
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.getByAltText("Image 1 (cover)")).toBeInTheDocument();
+		expect(screen.getByText("Cover")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Add more images" })).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Remove image 1" }));
+		expect(screen.getByAltText("Image 1 (cover)")).toHaveAttribute("src", "https://img/b.jpg");
+		expect(screen.queryByRole("button", { name: "Remove image 2" })).not.toBeInTheDocument();
 	});
 });

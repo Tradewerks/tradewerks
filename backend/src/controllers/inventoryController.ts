@@ -220,6 +220,96 @@ export const scanInventoryByCode = async (organizationId: string, code: string) 
 	return { err: "", item: withStockStatus(item) };
 };
 
+// ── Duplicate check for the create/edit form ──────────────────────────────────
+
+export interface DuplicateMatch {
+	id: string;
+	name: string;
+	sku: string | null;
+	is_active: boolean;
+	provisional: boolean;
+}
+
+export interface DuplicateCheckResult {
+	exact_name: DuplicateMatch[];
+	similar_name: DuplicateMatch[];
+	sku: DuplicateMatch | null;
+	barcode: DuplicateMatch | null;
+}
+
+const DUPLICATE_SELECT = { id: true, name: true, sku: true, is_active: true, provisional: true } as const;
+
+/** Case and spacing don't make two names different items. */
+export const foldItemName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+// Archived and provisional items are included on purpose: re-creating an
+// archived part is the usual way a catalog ends up with two of them.
+export const checkInventoryDuplicates = async (
+	organizationId: string,
+	input: { name: string; sku: string; barcode: string; exclude_id?: string },
+): Promise<DuplicateCheckResult> => {
+	const sdb = getScopedDb(organizationId);
+	const notSelf = input.exclude_id ? { id: { not: input.exclude_id } } : {};
+	const folded = foldItemName(input.name);
+
+	const [catalog, sku, barcode] = await Promise.all([
+		folded
+			? sdb.inventory_item.findMany({ where: notSelf, select: DUPLICATE_SELECT })
+			: Promise.resolve([]),
+		input.sku
+			? sdb.inventory_item.findFirst({
+					where: { ...notSelf, sku: { equals: input.sku, mode: "insensitive" } },
+					select: DUPLICATE_SELECT,
+				})
+			: Promise.resolve(null),
+		input.barcode
+			? sdb.inventory_item.findFirst({
+					where: {
+						...notSelf,
+						OR: [
+							{ barcode: { in: barcodeCandidates(input.barcode) } },
+							{ alt_ids: { has: input.barcode } },
+						],
+					},
+					select: DUPLICATE_SELECT,
+				})
+			: Promise.resolve(null),
+	]);
+
+	const exact = catalog.filter((c) => foldItemName(c.name) === folded);
+	const exactIds = new Set(exact.map((c) => c.id));
+	const similar = folded
+		? similarItems(
+				input.name,
+				catalog.filter((c) => !exactIds.has(c.id)),
+				{ limit: 3 },
+			)
+		: [];
+
+	return { exact_name: exact.slice(0, 3), similar_name: similar, sku, barcode };
+};
+
+// ── Distinct free-text values, for the form's suggestions ─────────────────────
+
+// Category and location are free text with no vocabulary table; offering the
+// spellings already in use is what stops "Filters"/"filters" or
+// "Shelf B3"/"Shelf b3" from splitting one bucket into two.
+export const getInventoryFieldValues = async (
+	organizationId: string,
+	field: "category" | "location",
+): Promise<string[]> => {
+	const sdb = getScopedDb(organizationId);
+	const rows = await sdb.inventory_item.findMany({
+		where: { is_active: true, provisional: false, [field]: { not: null } },
+		distinct: [field],
+		select: { [field]: true } as { category: true } | { location: true },
+	});
+	const values = rows
+		.map((r) => ((r as Record<string, string | null>)[field] ?? "").trim())
+		.filter(Boolean);
+	return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+};
+
 // Lenient, case-insensitive prefix matchers for serial/lot QR labels — accept
 // both a colon and a hyphen as the separator (SN:, SN-, sn:, sn- / LOT:, LOT-, ...).
 const SN_PREFIX = /^sn[-:]/i;
@@ -434,12 +524,26 @@ export const createInventoryItem = async (
 				include: { tags: true },
 			});
 
+			const supplier = await resolveSupplier(
+				tx as unknown as Prisma.TransactionClient,
+				organizationId,
+				parsed,
+			);
+			// The supplier named at create becomes the item's preferred vendor, stock or
+			// not: a zero-quantity item is usually a reference entry, and "who do we buy
+			// this from" is the point of it. A brand-new item has no other preferred link.
+			if (supplier) {
+				await tx.supplier_item.create({
+					data: {
+						organization_id: organizationId,
+						supplier_id: supplier.id,
+						inventory_item_id: created.id,
+						is_preferred: true,
+					},
+				});
+			}
+
 			if (parsed.quantity > 0) {
-				const supplier = await resolveSupplier(
-					tx as unknown as Prisma.TransactionClient,
-					organizationId,
-					parsed,
-				);
 				await recordMovements(tx as unknown as Prisma.TransactionClient, organizationId, toActorInfo(context), [
 					{
 						inventory_item_id: created.id,
