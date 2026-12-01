@@ -59,6 +59,7 @@ export default function SupplierFormModal({
 	editing,
 	onSaved,
 	initialName,
+	initialPhone,
 }: {
 	isOpen: boolean;
 	onClose: () => void;
@@ -67,6 +68,8 @@ export default function SupplierFormModal({
 	onSaved?: (supplier: Supplier) => void;
 	/** Seeds the name field on a fresh create — e.g. text a caller's own picker already typed. Ignored while editing. */
 	initialName?: string;
+	/** Seeds the phone field on a fresh create, like `initialName`. */
+	initialPhone?: string;
 }) {
 	const toast = useToast();
 	const createMutation = useCreateSupplier();
@@ -80,9 +83,13 @@ export default function SupplierFormModal({
 	// the next open.
 	useEffect(() => {
 		if (!isOpen) return;
-		setForm(editing ? toForm(editing) : { ...EMPTY_FORM, name: initialName ?? "" });
+		setForm(
+			editing
+				? toForm(editing)
+				: { ...EMPTY_FORM, name: initialName ?? "", phone: initialPhone ?? "" }
+		);
 		setFormError(null);
-	}, [isOpen, editing, initialName]);
+	}, [isOpen, editing, initialName, initialPhone]);
 
 	const isSaving = createMutation.isPending || updateMutation.isPending;
 

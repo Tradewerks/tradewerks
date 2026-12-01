@@ -96,6 +96,8 @@ interface ReceiptOrigin {
 	batchSupplierRef?: { id: string; name: string };
 	/** Lot-level LEGACY free text — a name with no id. */
 	batchSupplier?: string;
+	/** Present when the movement came from a field-purchase approval. */
+	fieldPurchase?: { id: string; vendor_name: string | null; technician: { name: string } | null };
 }
 
 function receipt(
@@ -111,6 +113,7 @@ function receipt(
 		qty,
 		unit_cost,
 		supplier: o.supplier ?? null,
+		field_purchase_line: o.fieldPurchase ? { field_purchase: o.fieldPurchase } : null,
 		movement_batches: hasBatch
 			? [
 					{
@@ -707,6 +710,53 @@ describe("getItemPriceHistory", () => {
 			expect(byName["Grainger"].supplierId).toBeNull();
 			expect(byName["Grainger"].unattributed).toBe(false);
 			expect(result.costCoverage!.withSupplier).toBe(2);
+		});
+
+		it("field purchase movement tagged with purchase id and tech", async () => {
+			mockDb.stock_movement.findMany.mockResolvedValue([
+				receipt("2026-02-01T00:00:00.000Z", 5, 40, {
+					supplier: { id: "sup-1", name: "Ferguson" },
+					fieldPurchase: { id: "fp-1", vendor_name: "Ferguson #412", technician: { name: "Sam" } },
+				}),
+			]);
+
+			const result = await getItemPriceHistory(ITEM, ORG);
+			expect(result.receipts![0]).toMatchObject({
+				source: "field_purchase",
+				fieldPurchaseId: "fp-1",
+				technicianName: "Sam",
+				supplierId: "sup-1",
+				supplierName: "Ferguson",
+			});
+		});
+
+		it("vendor_name fallback when no supplier recorded", async () => {
+			mockDb.stock_movement.findMany.mockResolvedValue([
+				receipt("2026-02-01T00:00:00.000Z", 5, 40, {
+					fieldPurchase: { id: "fp-1", vendor_name: "Ferguson #412", technician: null },
+				}),
+			]);
+
+			const result = await getItemPriceHistory(ITEM, ORG);
+			expect(result.receipts![0].supplierId).toBeNull();
+			expect(result.receipts![0].supplierName).toBe("Ferguson #412");
+			expect(result.receipts![0].technicianName).toBeNull();
+			// A name-only vendor counts as attributed, same as a legacy lot name.
+			expect(result.costCoverage!.withSupplier).toBe(1);
+			expect(result.bySupplier![0].unattributed).toBe(false);
+		});
+
+		it("stock receipts tagged stock", async () => {
+			mockDb.stock_movement.findMany.mockResolvedValue([
+				receipt("2026-02-01T00:00:00.000Z", 5, 40, { supplier: { id: "sup-1", name: "Ferguson" } }),
+			]);
+
+			const result = await getItemPriceHistory(ITEM, ORG);
+			expect(result.receipts![0]).toMatchObject({
+				source: "stock",
+				fieldPurchaseId: null,
+				technicianName: null,
+			});
 		});
 
 		it("counts a receipt with a vendor but no cost toward coverage", async () => {

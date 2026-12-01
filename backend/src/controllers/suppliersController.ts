@@ -3,6 +3,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { getScopedDb, type UserContext } from "../lib/context.js";
 import { logActivity, buildChanges } from "../services/logger.js";
 import { collapseWhitespace, normalizeSupplierName } from "../services/suppliers.js";
+import { normalizeProductCode } from "../lib/productCode.js";
 import {
 	listSuppliersQuerySchema,
 	createSupplierSchema,
@@ -457,6 +458,7 @@ export const mergeSuppliers = async (
 				}
 				if (targetItem.vendor_sku == null && sourceItem.vendor_sku != null) {
 					fold.vendor_sku = sourceItem.vendor_sku;
+					fold.vendor_sku_key = normalizeProductCode(sourceItem.vendor_sku);
 				}
 				if (targetItem.notes == null && sourceItem.notes != null) {
 					fold.notes = sourceItem.notes;

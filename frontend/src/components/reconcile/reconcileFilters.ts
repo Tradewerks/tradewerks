@@ -14,7 +14,7 @@ export const RECONCILE_TABS: { id: ReconcileTab; label: string; counted: boolean
 	{ id: "unmapped", label: "Unmapped names", counted: true },
 	{ id: "detail", label: "Needs detail", counted: true },
 	// A decision log, not a backlog — a count of it is not work.
-	{ id: "intentional", label: "Marked intentional", counted: false },
+	{ id: "intentional", label: "Not stocked", counted: false },
 ];
 
 /**
@@ -51,7 +51,7 @@ export const EMPTY_COPY: Record<ReconcileTab, { title: string; description: stri
 		description: "Nothing is billing a part the catalog cannot deduct from stock.",
 	},
 	intentional: {
-		title: "Nothing marked intentional yet",
+		title: "Nothing marked not stocked yet",
 		description: "A one-off gasket or a subcontractor's own material belongs here.",
 	},
 };

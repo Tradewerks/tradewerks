@@ -16,6 +16,7 @@ import { provisionOrganization, defaultTechnicianPermissions } from "../src/serv
 import { NEW_ORG_EMAIL_DEFAULTS } from "../src/services/customerComms/events.js";
 import { hashInviteToken } from "../src/lib/inviteToken.js";
 import { DAY_MS } from "../src/lib/dayRange.js";
+import { normalizeProductCode } from "../src/lib/productCode.js";
 import { buildOcrFlags } from "../src/services/receiptOcr/flags.js";
 import { mapTextract, retainable } from "../src/services/receiptOcr/textract.js";
 
@@ -481,9 +482,11 @@ async function main() {
 				quantity: 0,
 				unit_price: 60.0,
 				cost: 38.0,
-				sku: "REF-410A-25",
+				// SKU-FIX-3 is the OCR fixture receipt's sku-tier hit; the old sku
+				// stays reachable as an alt id.
+				sku: "SKU-FIX-3",
 				barcode: shortCode("ITM"),
-				alt_ids: ["R410A-25LB", "NU-410A"],
+				alt_ids: ["R410A-25LB", "NU-410A", "REF-410A-25"],
 				low_stock_threshold: 3,
 				category: "Refrigerants",
 				unit: "cylinder",
@@ -555,6 +558,9 @@ async function main() {
 				unit_price: 28.0,
 				cost: 11.0,
 				sku: "CONT-2P-40A",
+				// The OCR fixture receipt's barcode-tier hit (an EAN-13 that is
+				// also Luhn-valid, so it only survives the card filter's GTIN rule).
+				barcode: "4006381330060",
 				alt_ids: ["42-25101-01", "C240B"],
 				low_stock_threshold: 4,
 				category: "Electrical",
@@ -686,7 +692,9 @@ async function main() {
 				unit_price: 6.5,
 				cost: 3.1,
 				sku: "LINE-38-34",
-				alt_ids: ["LS-3834", "CU-LINESET"],
+				// AMBIG-1 is shared with the 1/4 x 3/8 set: the OCR fixture
+				// receipt's ambiguous code, which must never auto-link.
+				alt_ids: ["LS-3834", "CU-LINESET", "AMBIG-1"],
 				low_stock_threshold: 20,
 				category: "Refrigerants",
 				unit: "ft",
@@ -727,7 +735,7 @@ async function main() {
 				cost: 3.8,
 				sku: "LINE-14-38",
 				barcode: shortCode("ITM"),
-				alt_ids: ["LS-1438", "CU-LINESET-SMALL"],
+				alt_ids: ["LS-1438", "CU-LINESET-SMALL", "AMBIG-1"],
 				low_stock_threshold: 15,
 				category: "Refrigerants",
 				unit: "ft",
@@ -3827,6 +3835,18 @@ async function main() {
 		},
 	});
 
+	// The OCR fixture receipt's merchant. Its phone must stay unique across
+	// suppliers: a scan resolves the supplier by phone only on exactly one match.
+	const supplierNorthgate = await db.supplier.create({
+		data: {
+			organization_id: org.id,
+			name: "Northgate Trade Supply",
+			name_key: "northgate trade supply",
+			phone: "(555) 555-0188",
+			notes: "Demo counter supplier — the merchant on the sample receipt scan.",
+		},
+	});
+
 	// ============================================================================
 	// Stock Ledger — every quantity change flows through recordMovements so the
 	// stock_movement ledger and cached on-hand columns always reconcile.
@@ -4558,8 +4578,12 @@ async function main() {
 					inventory_item_id: args.inventory_item_id,
 				},
 			},
-			create: { organization_id: org.id, ...args },
-			update: args,
+			create: {
+				organization_id: org.id,
+				...args,
+				vendor_sku_key: normalizeProductCode(args.vendor_sku),
+			},
+			update: { ...args, vendor_sku_key: normalizeProductCode(args.vendor_sku) },
 		});
 
 	// Compressor, both vendors — the two-vendor split the cost-origin strip shows.
@@ -4604,6 +4628,13 @@ async function main() {
 		min_order_qty: 5,
 		is_preferred: true,
 		notes: "Annual pricing agreement — held through year end.",
+	});
+
+	// Capacitor at Northgate — the OCR fixture receipt's vendor-part-no. hit.
+	await priceListRow({
+		supplier_id: supplierNorthgate.id,
+		inventory_item_id: invCapacitor.id,
+		vendor_sku: "FIX-VSKU-1",
 	});
 
 	// ============================================================================
@@ -7496,6 +7527,136 @@ async function main() {
 		],
 	});
 
+	// ── Reconcile "Billed on" depth ─────────────────────────────────────────────
+	// Two unmapped equipment names billed often enough to show both evidence
+	// states: Carrier lands on 7 lines (top 3 + "Show all"), Trane on 4 (all shown,
+	// no toggle). Quotes only, so no AR, payments or project budgets move. Created
+	// after Q-0009 on purpose: generateQuoteNumber reads the newest row by
+	// created_at, so these must be the last quotes in. Totals are placeholders —
+	// the tax post-pass below recomputes them from the lines.
+	const billedOnQuote = (data: {
+		quote_number: string;
+		client: { id: string; address: string };
+		title: string;
+		description: string;
+		status: "Draft" | "Sent" | "Viewed";
+		sentDaysAgo?: number;
+		lines: { name: string; quantity: number; unit_price: number; item_type: "equipment" | "labor" | "material" }[];
+	}) => {
+		const subtotal = data.lines.reduce((sum, l) => sum + l.quantity * l.unit_price, 0);
+		const sent = data.sentDaysAgo !== undefined ? daysFromNow(-data.sentDaysAgo) : null;
+		return db.quote.create({
+			data: {
+				organization_id: org.id,
+				quote_number: data.quote_number,
+				client_id: data.client.id,
+				title: data.title,
+				description: data.description,
+				status: data.status,
+				address: data.client.address,
+				priority: "Medium",
+				subtotal,
+				tax_rate: 0,
+				tax_amount: 0,
+				total: subtotal,
+				...(sent
+					? {
+							sent_at: sent,
+							viewed_at: data.status === "Viewed" ? daysFromNow(-(data.sentDaysAgo! - 1)) : null,
+							valid_until: daysFromNow(30 - data.sentDaysAgo!),
+							expires_at: daysFromNow(30 - data.sentDaysAgo!),
+						}
+					: {}),
+				created_by_dispatcher_id: dispatcher.id,
+				line_items: {
+					create: data.lines.map((l, i) => ({
+						...l,
+						total: l.quantity * l.unit_price,
+						sort_order: i,
+					})),
+				},
+			},
+		});
+	};
+
+	const CARRIER_RTU = "Carrier 5-Ton Rooftop Unit 48TCED06A2A5";
+	const TRANE_HP = "Trane 3-Ton Heat Pump XR15";
+
+	// Sequential, not Promise.all: the numbering above depends on created_at order.
+	await billedOnQuote({
+		quote_number: "Q-0010",
+		client: client2,
+		title: "Rooftop Unit Replacement — Bldg 4",
+		description: "Final building in the replacement program. Carrier raised list price since Q-0001.",
+		status: "Viewed",
+		sentDaysAgo: 4,
+		lines: [
+			{ name: CARRIER_RTU, quantity: 1, unit_price: 4950.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 8, unit_price: 175.0, item_type: "labor" },
+			{ name: "Crane Rental (half day)", quantity: 1, unit_price: 850.0, item_type: "material" },
+		],
+	});
+	await billedOnQuote({
+		quote_number: "Q-0011",
+		client: client4,
+		title: "RTU-1 & RTU-2 Replacement",
+		description: "Both original 2009 rooftop units on the east wing; matched pair.",
+		status: "Sent",
+		sentDaysAgo: 9,
+		lines: [
+			{ name: CARRIER_RTU, quantity: 2, unit_price: 4800.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 14, unit_price: 175.0, item_type: "labor" },
+			{ name: "Roof Curb Adapter", quantity: 2, unit_price: 385.0, item_type: "material" },
+		],
+	});
+	await billedOnQuote({
+		quote_number: "Q-0012",
+		client: client5,
+		title: "Clubhouse Rooftop Unit Replacement",
+		description: "Clubhouse RTU failing compressor; replacing rather than repairing a 17-year-old unit.",
+		status: "Draft",
+		lines: [
+			{ name: CARRIER_RTU, quantity: 1, unit_price: 4800.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 8, unit_price: 175.0, item_type: "labor" },
+		],
+	});
+	await billedOnQuote({
+		quote_number: "Q-0013",
+		client: client3,
+		title: "Heat Pump Replacement — Unit 4B",
+		description: "Tenant unit heat pump out of warranty with a failed reversing valve.",
+		status: "Sent",
+		sentDaysAgo: 6,
+		lines: [
+			{ name: TRANE_HP, quantity: 1, unit_price: 5400.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 6, unit_price: 175.0, item_type: "labor" },
+			{ name: "Line Set Flush & Pressure Test", quantity: 1, unit_price: 240.0, item_type: "labor" },
+		],
+	});
+	await billedOnQuote({
+		quote_number: "Q-0014",
+		client: client5,
+		title: "Heat Pump Replacements — Bldg C Units 2 & 3",
+		description: "Two matched heat pumps; both units share a pad and electrical run.",
+		status: "Viewed",
+		sentDaysAgo: 3,
+		lines: [
+			{ name: TRANE_HP, quantity: 2, unit_price: 5250.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 10, unit_price: 175.0, item_type: "labor" },
+		],
+	});
+	await billedOnQuote({
+		quote_number: "Q-0015",
+		client: client1,
+		title: "Heat Pump Only — Reuse Existing Air Handler",
+		description: "Lower-cost alternative to J-0013 while the full changeout is on hold for financing.",
+		status: "Draft",
+		lines: [
+			{ name: TRANE_HP, quantity: 1, unit_price: 5400.0, item_type: "equipment" },
+			{ name: "Installation Labor", quantity: 5, unit_price: 175.0, item_type: "labor" },
+		],
+	});
+
 	// ============================================================================
 	// Tax post-pass — wire tax_group_id + taxable onto line items and recompute
 	// tax_amount / totals / tax_snapshot via the centralized tax engine. Exempt
@@ -7655,8 +7816,8 @@ async function main() {
 	});
 
 	// ============================================================================
-	// Build plan 4 fixtures: a staff-created org whose admin has a pending invite, and an
-	// org whose trial ends in ~2 days so the scheduler sends the 3-day warning on first run.
+	// Build plan 4 fixtures: a staff-created org whose admin has a pending invite, and a
+	// second ready-to-use org. No trial: a seeded trial makes the scheduler email on startup.
 	// Provisioned the way production creates orgs, so the fixtures follow any change to it.
 	// ============================================================================
 	const SEED_INVITE_TOKEN = "seed-invite-plumbing-0000000000000000000";
@@ -7685,11 +7846,10 @@ async function main() {
 			admin: { name: "Gus Green", email: "owner@greenleaf.test", password: dispatcherPassword },
 			businessType: "landscaping",
 			planVersionId: "pv_starter_1",
-			trial: { planVersionId: "pv_enterprise_1", endsAt: new Date(Date.now() + 2 * DAY_MS) },
 			source: "operator",
 		}),
 	);
-	// Past the welcome step and verified, so the trial pass starts on the dashboard.
+	// Past the welcome step and verified, so signing in lands on the dashboard.
 	await db.org_entitlement.update({
 		where: { organization_id: greenleaf.orgId },
 		data: { modules_reviewed_at: new Date() },
@@ -7703,7 +7863,7 @@ async function main() {
 	console.log(`  Organization:      ${org.name}`);
 	console.log(`  Dispatcher:        ${dispatcher.email} / password123`);
 	console.log(`  Seed invite link:  http://localhost:5173/accept-invite?token=${SEED_INVITE_TOKEN}`);
-	console.log(`  Trial fixture:     owner@greenleaf.test / password123`);
+	console.log(`  Second org:        owner@greenleaf.test / password123`);
 	console.log(
 		`  Technicians:       ${tech1.email}, ${tech2.email}, ${tech3.email} / password123`,
 	);
@@ -7713,13 +7873,16 @@ async function main() {
 		`  Requests:          5  ConvertedToJob, Quoted, New, Reviewing, Cancelled`,
 	);
 	console.log(
-		`  Quotes:            9  Q-0001 Approved, Q-0002 Draft (discount), Q-0003 Disputed (2/3 lines),`,
+		`  Quotes:            15 Q-0001 Approved, Q-0002 Draft (discount), Q-0003 Disputed (2/3 lines),`,
 	);
 	console.log(
 		`                        Q-0004→Q-0005 revised chain, Q-0006 repealed, Q-0007 Disputed (work sold),`,
 	);
 	console.log(
-		`                        Q-0008 Rejected w/ reason, Q-0009 Sent but past expires_at`,
+		`                        Q-0008 Rejected w/ reason, Q-0009 Sent but past expires_at,`,
+	);
+	console.log(
+		`                        Q-0010–Q-0015 Carrier RTU ×3 + Trane HP ×3 (reconcile "Billed on" depth)`,
 	);
 	console.log(
 		`  Recurring Plans:   2  monthly (Williams) + weekly (Anderson, with weekday rule)`,
@@ -7780,8 +7943,8 @@ async function main() {
 	console.log(`  Inventory Tags:    4  Fast-moving, Electrical, Refrigerant, Controls`);
 	console.log(`  Serial Units:      5  Blower Motor — in_warehouse/on_vehicle/consumed/lost/returned`);
 	console.log(`  Stock Batches:     3  Refrigerant lots — fresh, near-expiry, recalled (2 consumed pre-recall)`);
-	console.log(`  Suppliers:         2  Ferguson + Copeland (Airgas/RefrigCo left as legacy free text)`);
-	console.log(`  Vendor Prices:     4  contract vs last-paid, incl. one contract-only item (Igniter)`);
+	console.log(`  Suppliers:         3  Ferguson + Copeland + Northgate (OCR fixture merchant; Airgas/RefrigCo left as legacy free text)`);
+	console.log(`  Vendor Prices:     5  contract vs last-paid, incl. one contract-only item (Igniter) + Northgate FIX-VSKU-1`);
 	console.log(
 		`  Cost & Pricing:       Compressor — 12mo ledger, 3 priced receipts (1 unattributed),`,
 	);

@@ -23,6 +23,8 @@ import {
 	locationField,
 	type TrendBucket,
 } from "../lib/validate/inventory.js";
+import { barcodeCandidates, normalizeProductCode } from "../lib/productCode.js";
+import { writeVendorSkuIfAbsent } from "../services/learnVendorSkus.js";
 import { isStorableStockQty, STOCK_QTY_MESSAGE } from "../lib/validate/shared.js";
 import { getItemReorderForecast } from "./reportsController.js";
 import {
@@ -70,6 +72,11 @@ import {
 } from "../lib/inventory.js";
 import { DEFAULT_UNIT_CODE, normalizeUnitCode } from "../lib/units.js";
 import { emitInventoryUpdated } from "../services/socketService.js";
+import {
+	similarItems,
+	tokeniseCatalog,
+	type TokenisedCatalog,
+} from "../services/catalogSimilar.js";
 
 function zodMessage(e: ZodError): string {
 	return `Validation failed: ${e.issues.map((i) => i.message).join(", ")}`;
@@ -185,17 +192,6 @@ export const getLowStockInventory = async (organizationId: string) => {
 			if (a.stock_status !== "out_of_stock" && b.stock_status === "out_of_stock") return 1;
 			return Number(a.quantity) - Number(b.quantity);
 		});
-};
-
-// UPC-A (12 digits) and EAN-13 (13 digits, UPC-compatible when 0-prefixed) encode
-// the same barcode — a scanner and the stored record can disagree on which form
-// was kept. Only the barcode field gets this treatment; sku/alt_ids are opaque
-// strings with no digit-form equivalence.
-const barcodeCandidates = (trimmed: string): string[] => {
-	const candidates = [trimmed];
-	if (/^0\d{12}$/.test(trimmed)) candidates.push(trimmed.slice(1));
-	if (/^\d{12}$/.test(trimmed)) candidates.push("0" + trimmed);
-	return candidates;
 };
 
 // Resolve a scanned code to a single active inventory item. Lookup is
@@ -2371,6 +2367,19 @@ export const getItemPriceHistory = async (
 				unit: true,
 				unit_cost: true,
 				supplier: { select: { id: true, name: true } },
+				// Present only for field-purchase approvals. Gives the history row its
+				// purchase link and tech, and a vendor name when no supplier was linked.
+				field_purchase_line: {
+					select: {
+						field_purchase: {
+							select: {
+								id: true,
+								vendor_name: true,
+								technician: { select: { name: true } },
+							},
+						},
+					},
+				},
 				movement_batches: {
 					select: {
 						batch: {
@@ -2462,6 +2471,9 @@ export const getItemPriceHistory = async (
 		batchNumber: string | null;
 		supplierId: string | null;
 		supplierName: string | null;
+		source: "field_purchase" | "stock";
+		fieldPurchaseId: string | null;
+		technicianName: string | null;
 	}[] = [];
 	const allWac: { at: string; value: number }[] = [];
 
@@ -2471,13 +2483,20 @@ export const getItemPriceHistory = async (
 	// movement's own supplier (recorded from this release on), then the lot's
 	// entity, then the lot's legacy free text. A legacy name has no id, so it
 	// groups under its name below — dropping it would report vendors the org DID
-	// record, just not as entities, as if nobody had written them down.
+	// record, just not as entities, as if nobody had written them down. Last, a
+	// field purchase's receipt vendor_name: unlinked, so supplierId stays null and
+	// it groups by name like a legacy lot name (and counts as attributed).
 	const receiptOrigin = (r: (typeof receiptRows)[number]) => {
 		const batch = r.movement_batches[0]?.batch;
+		const purchase = r.field_purchase_line?.field_purchase ?? null;
+		const vendorName = purchase?.vendor_name?.trim() || null;
 		return {
 			supplierId: r.supplier?.id ?? batch?.supplier_ref?.id ?? null,
 			supplierName:
-				r.supplier?.name ?? batch?.supplier_ref?.name ?? batch?.supplier ?? null,
+				r.supplier?.name ?? batch?.supplier_ref?.name ?? batch?.supplier ?? vendorName,
+			source: purchase ? ("field_purchase" as const) : ("stock" as const),
+			fieldPurchaseId: purchase?.id ?? null,
+			technicianName: purchase?.technician?.name ?? null,
 		};
 	};
 
@@ -3794,7 +3813,44 @@ export async function getTrackingReconciliation(organizationId: string) {
 export type LinkageEntity = "quote" | "job" | "job_visit" | "recurring_plan" | "invoice";
 
 /** How confident a name → catalog guess is: exact beats fold beats code. */
-export type LinkageMatchTier = "exact" | "case_insensitive" | "code";
+export type LinkageMatchTier = "exact" | "case_insensitive" | "code" | "similar";
+
+/** A catalog item worth a look; `similar` is never auto-acceptable. */
+export interface LinkageSuggestion {
+	inventory_item_id: string;
+	name: string;
+	sku: string | null;
+	tier: LinkageMatchTier;
+}
+
+const SUGGESTION_LIMIT = 3;
+
+const toSimilarSuggestions = (
+	name: string,
+	catalog: TokenisedCatalog<{ id: string; name: string; sku: string | null }>,
+	excludeId?: string,
+	limit = SUGGESTION_LIMIT,
+): LinkageSuggestion[] =>
+	similarItems(name, catalog, { excludeId, limit }).map((c) => ({
+		inventory_item_id: c.id,
+		name: c.name,
+		sku: c.sku,
+		tier: "similar" as const,
+	}));
+
+type LinkageCatalogItem = {
+	id: string;
+	name: string;
+	sku: string | null;
+	alt_ids: string[];
+};
+
+/** Active, complete items: the only ones a name can be pointed or merged at. */
+const loadLinkageCatalog = (orgId: string): Promise<LinkageCatalogItem[]> =>
+	db.inventory_item.findMany({
+		where: { organization_id: orgId, is_active: true, provisional: false },
+		select: { id: true, name: true, sku: true, alt_ids: true },
+	});
 
 export interface LinkageEntityCounts {
 	entity: LinkageEntity;
@@ -3820,6 +3876,8 @@ export interface LinkageCandidate {
 		sku: string | null;
 		tier: LinkageMatchTier;
 	} | null;
+	/** 0-3: the match first if any, then "similar" names; de-duped by id. */
+	suggestions: LinkageSuggestion[];
 	/** Populated by the queue, not by the audit — see fieldPurchaseOrigins. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -3995,6 +4053,8 @@ export interface ReconcileListOpts {
 export async function getLinkageAudit(
 	orgId: string,
 	list: ReconcileListOpts = {},
+	/** The queue loads the catalog once for both halves and hands it in. */
+	preloadedCatalog?: LinkageCatalogItem[],
 ): Promise<{
 	err?: string;
 	counts?: LinkageEntityCounts[];
@@ -4063,11 +4123,9 @@ export async function getLinkageAudit(
 			LIMIT ${limit} OFFSET ${offset}
 		`);
 
-		const catalog = await db.inventory_item.findMany({
-			where: { organization_id: orgId, is_active: true, provisional: false },
-			select: { id: true, name: true, sku: true, alt_ids: true },
-		});
+		const catalog = preloadedCatalog ?? (await loadLinkageCatalog(orgId));
 
+		const tokenised = tokeniseCatalog(catalog);
 		const byExact = new Map(catalog.map((c) => [c.name, c]));
 		const byFold = new Map(catalog.map((c) => [c.name.trim().toLowerCase(), c]));
 		const byCode = new Map<string, (typeof catalog)[number]>();
@@ -4082,19 +4140,32 @@ export async function getLinkageAudit(
 			const folded = byFold.get(fold);
 			const code = byCode.get(fold);
 			const hit = exact ?? folded ?? code;
+			const match = hit
+				? {
+						inventory_item_id: hit.id,
+						name: hit.name,
+						sku: hit.sku,
+						tier: exact
+							? ("exact" as const)
+							: folded
+								? ("case_insensitive" as const)
+								: ("code" as const),
+					}
+				: null;
+			const suggestions: LinkageSuggestion[] = match ? [match] : [];
+			for (const s of toSimilarSuggestions(row.name, tokenised)) {
+				if (suggestions.length >= SUGGESTION_LIMIT) break;
+				if (!suggestions.some((x) => x.inventory_item_id === s.inventory_item_id)) {
+					suggestions.push(s);
+				}
+			}
 			return {
 				name: row.name,
 				entities: row.entities,
 				lines: Number(row.lines),
 				value: Number(row.value ?? 0),
-				match: hit
-					? {
-							inventory_item_id: hit.id,
-							name: hit.name,
-							sku: hit.sku,
-							tier: exact ? "exact" : folded ? "case_insensitive" : "code",
-						}
-					: null,
+				match,
+				suggestions,
 			};
 		});
 
@@ -4343,6 +4414,8 @@ export interface ReconcileProvisionalRow {
 	vehicle_stocks: { qty_on_hand: number; vehicle: { id: string; name: string } }[];
 	lines: number;
 	value: number;
+	/** 0-3 "similar" active, complete items (never itself or another provisional). */
+	suggestions: LinkageSuggestion[];
 	/** Populated by the queue, not by the audit — see fieldPurchaseOrigins. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -4499,13 +4572,20 @@ export async function getReconcileQueue(
 		}
 		const search = opts.search?.trim() || undefined;
 
-		const audit = await getLinkageAudit(orgId, {
-			search,
-			sort: opts.sort,
-			offset: opts.offset,
-			limit: opts.limit,
-		});
+		// One catalog read feeds the audit's matches and both halves' suggestions.
+		const catalog = await loadLinkageCatalog(orgId);
+		const audit = await getLinkageAudit(
+			orgId,
+			{
+				search,
+				sort: opts.sort,
+				offset: opts.offset,
+				limit: opts.limit,
+			},
+			catalog,
+		);
 		if (audit.err) return { err: audit.err };
+		const tokenisedCatalog = tokeniseCatalog(catalog);
 
 		// One filter, used three times: to size the backlog, to rank it, and to
 		// hydrate the page. Duplicating it is how a count and its list drift.
@@ -4615,6 +4695,7 @@ export async function getReconcileQueue(
 						vehicle: vs.vehicle,
 					})),
 					...(totals.get(i.id) ?? { lines: 0, value: 0 }),
+					suggestions: toSimilarSuggestions(i.name, tokenisedCatalog, i.id),
 				},
 			];
 		});
@@ -4813,40 +4894,76 @@ const TARGET_LIMIT = 25;
  *
  * Provisional rows are included on purpose: a tech-submitted "R410A" is what six
  * quote lines naming "R-410A refrigerant" should point at, and hiding it forces a
- * near-duplicate into the catalog. They sort last, so a complete item still wins.
+ * near-duplicate into the catalog. They sort after complete items, except the
+ * similarity top-up segment, which is ordered by score.
  */
 export async function getReconcileTargets(
 	orgId: string,
-	opts: { search?: string; excludeId?: string; limit?: number } = {},
+	opts: {
+		search?: string;
+		excludeId?: string;
+		excludeProvisional?: boolean;
+		// Receipt-style names ("FOIL TAPE 2IN X 60YD") miss a contains search; the
+		// top-up adds similar-name items after the hits. Technician /search opts out.
+		similarTopUp?: boolean;
+		limit?: number;
+	} = {},
 ): Promise<{ err?: string; targets?: ReconcileTarget[] }> {
 	try {
 		const search = opts.search?.trim();
+		const vendorSkuKey = search ? normalizeProductCode(search) : null;
+		const take = Math.min(Math.max(opts.limit ?? TARGET_LIMIT, 1), 50);
+		const baseWhere = {
+			organization_id: orgId,
+			is_active: true,
+			...(opts.excludeId ? { id: { not: opts.excludeId } } : {}),
+			...(opts.excludeProvisional ? { provisional: false } : {}),
+		};
+		const targetSelect = {
+			id: true,
+			name: true,
+			sku: true,
+			unit: true,
+			cost: true,
+			provisional: true,
+		} as const;
 		const items = await db.inventory_item.findMany({
 			where: {
-				organization_id: orgId,
-				is_active: true,
-				...(opts.excludeId ? { id: { not: opts.excludeId } } : {}),
+				...baseWhere,
 				...(search
 					? {
 							OR: [
 								{ name: { contains: search, mode: "insensitive" as const } },
 								{ sku: { contains: search, mode: "insensitive" as const } },
 								{ alt_ids: { has: search } },
+								// A receipt code is a barcode or a vendor part number as often
+								// as it is our SKU; the key column holds the normalized form.
+								{ barcode: { in: barcodeCandidates(search) } },
+								...(vendorSkuKey
+									? [{ supplier_items: { some: { vendor_sku_key: vendorSkuKey } } }]
+									: []),
 							],
 						}
 					: {}),
 			},
-			select: {
-				id: true,
-				name: true,
-				sku: true,
-				unit: true,
-				cost: true,
-				provisional: true,
-			},
+			select: targetSelect,
 			orderBy: [{ provisional: "asc" }, { name: "asc" }],
-			take: Math.min(Math.max(opts.limit ?? TARGET_LIMIT, 1), 50),
+			take,
 		});
+
+		if (search && opts.similarTopUp !== false && items.length < take) {
+			const catalog = await db.inventory_item.findMany({
+				where: baseWhere,
+				select: targetSelect,
+			});
+			const seen = new Set(items.map((i) => i.id));
+			// Ask for `take`, not the remainder: contains hits can also rank here
+			// and would eat the slots before de-duping.
+			for (const hit of similarItems(search, catalog, { limit: take })) {
+				if (items.length >= take) break;
+				if (!seen.has(hit.id)) items.push(hit);
+			}
+		}
 
 		return {
 			targets: items.map((i) => ({
@@ -5127,11 +5244,35 @@ export async function rejectProvisionalItem(
 	context?: UserContext,
 ): Promise<{ err?: string }> {
 	try {
-		const claimed = await db.inventory_item.updateMany({
-			where: { id: itemId, organization_id: orgId, provisional: true },
-			data: { provisional: false, is_active: false, approved_at: new Date(), approved_by_id: context?.dispatcherId ?? null },
+		const unlinked = await db.$transaction(async (tx) => {
+			const claimed = await tx.inventory_item.updateMany({
+				where: { id: itemId, organization_id: orgId, provisional: true },
+				data: { provisional: false, is_active: false, approved_at: new Date(), approved_by_id: context?.dispatcherId ?? null },
+			});
+			if (claimed.count === 0) return null;
+
+			// Billed lines go back to Unmapped names, which only lists lines with no
+			// link; left pointing at an inactive item they could never be re-mapped
+			// or marked not stocked. Field purchase lines keep the link: they record
+			// what was bought, not what a document bills.
+			const unlink = {
+				where: { inventory_item_id: itemId },
+				data: { inventory_item_id: null },
+			};
+			const counts = await Promise.all([
+				tx.quote_line_item.updateMany(unlink),
+				tx.job_line_item.updateMany(unlink),
+				tx.recurring_plan_line_item.updateMany(unlink),
+				tx.invoice_line_item.updateMany(unlink),
+				// The fulfillment lifecycle is only set on linked lines.
+				tx.job_visit_line_item.updateMany({
+					where: unlink.where,
+					data: { inventory_item_id: null, fulfillment_status: null },
+				}),
+			]);
+			return counts.reduce((sum, r) => sum + r.count, 0);
 		});
-		if (claimed.count === 0) return { err: "Provisional item not found" };
+		if (unlinked === null) return { err: "Provisional item not found" };
 		await logActivity({
 			event_type: "inventory_item.rejected",
 			action: "updated",
@@ -5139,8 +5280,14 @@ export async function rejectProvisionalItem(
 			entity_id: itemId,
 			organization_id: orgId,
 			...getActorInfo(context),
-			changes: { is_active: { old: true, new: false }, provisional: { old: true, new: false } },
+			changes: {
+				is_active: { old: true, new: false },
+				provisional: { old: true, new: false },
+				...(unlinked > 0 ? { lines_unlinked: { old: null, new: unlinked } } : {}),
+			},
 		});
+		// Clears the row from every dispatcher's queue; unlinked lines refill Unmapped names.
+		emitInventoryUpdated(orgId, { itemId });
 		return {};
 	} catch (e: unknown) {
 		log.error({ err: e }, "Failed to reject provisional item");
@@ -5224,7 +5371,64 @@ export async function mergeProvisionalItem(
 				tx.job_line_item.updateMany(repoint),
 				tx.recurring_plan_line_item.updateMany(repoint),
 				tx.invoice_line_item.updateMany(repoint),
+				tx.field_purchase_line.updateMany(repoint),
 			]);
+
+			// The placeholder's codes outlive it. supplier_item cascades on delete, so
+			// they must move before the delete below.
+			const [provLinks, targetLinks] = await Promise.all([
+				tx.supplier_item.findMany({ where: { inventory_item_id: itemId } }),
+				tx.supplier_item.findMany({ where: { inventory_item_id: target.id } }),
+			]);
+			// A placeholder reused across receipts can hold several unrelated codes; no
+			// way to tell which belongs to the survivor, so none of them is carried.
+			const provCodes = new Set(
+				[
+					...prov.alt_ids.map((a) => normalizeProductCode(a)),
+					...provLinks.map((l) => l.vendor_sku_key ?? normalizeProductCode(l.vendor_sku)),
+				].filter((c): c is string => !!c),
+			);
+			const carryCodes = provCodes.size <= 1;
+			// Partial unique index: one is_preferred row per item.
+			let targetHasPreferred = targetLinks.some((l) => l.is_preferred);
+			for (const link of provLinks) {
+				const existing = targetLinks.find((l) => l.supplier_id === link.supplier_id);
+				if (existing) {
+					// The survivor's row and prices win; only an empty part number is filled.
+					const key = link.vendor_sku_key ?? normalizeProductCode(link.vendor_sku);
+					if (carryCodes && link.vendor_sku && key) {
+						await writeVendorSkuIfAbsent(
+							tx,
+							orgId,
+							link.supplier_id,
+							target.id,
+							link.vendor_sku,
+							key,
+						);
+					}
+				} else {
+					const demote = link.is_preferred && targetHasPreferred;
+					await tx.supplier_item.update({
+						where: { id: link.id },
+						data: {
+							inventory_item_id: target.id,
+							...(demote && { is_preferred: false }),
+							...(!carryCodes && { vendor_sku: null, vendor_sku_key: null }),
+						},
+					});
+					if (link.is_preferred && !demote) targetHasPreferred = true;
+				}
+			}
+
+			const newAltIds = carryCodes
+				? prov.alt_ids.filter((a) => !target.alt_ids.includes(a))
+				: [];
+			if (newAltIds.length > 0) {
+				await tx.inventory_item.update({
+					where: { id: target.id },
+					data: { alt_ids: [...target.alt_ids, ...newAltIds] },
+				});
+			}
 
 			await tx.inventory_item.delete({ where: { id: itemId } });
 		});

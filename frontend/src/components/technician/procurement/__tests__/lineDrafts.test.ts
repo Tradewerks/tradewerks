@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import {
 	blankLine,
 	clampDestinations,
+	codeLinkPayload,
 	draftsFromOcr,
 	pendingOcrLines,
 	toDrafts,
@@ -93,6 +94,7 @@ describe("pendingOcrLines", () => {
 		quantity: 1,
 		unit_price: 24.99,
 		line_total: 24.99,
+		product_code: null,
 		confidence: 0.93,
 		applied: false,
 		...over,
@@ -156,6 +158,7 @@ describe("draftsFromOcr", () => {
 		quantity: 2,
 		unit_price: 24.99,
 		line_total: 49.98,
+		product_code: null,
 		confidence: null,
 		applied: false,
 	};
@@ -213,5 +216,74 @@ describe("clamping a stale destination", () => {
 	test("returns the same array when nothing needed rewriting", () => {
 		const drafts = [stocked("veh-mine"), stocked("")];
 		expect(clampDestinations(drafts, "veh-mine")).toBe(drafts);
+	});
+});
+
+describe("receipt code on drafts", () => {
+	const read = (over: Partial<ExtractedReceiptLine> = {}): ExtractedReceiptLine => ({
+		description: "Contactor 40A",
+		quantity: 1,
+		unit_price: 80,
+		line_total: 80,
+		product_code: null,
+		confidence: 0.9,
+		applied: false,
+		...over,
+	});
+
+	test("draftsFromOcr carries product_code", () => {
+		const [a, b] = draftsFromOcr([read({ product_code: "AB-123" }), read()]);
+		expect(a!.product_code).toBe("AB-123");
+		expect(b!.product_code).toBe("");
+	});
+
+	test("pendingOcrLines dedupe ignores product_code", () => {
+		const on = draftsFromOcr([read({ product_code: "AAA" })]);
+		const pending = pendingOcrLines(
+			[read({ product_code: "AAA" }), read({ product_code: "BBB" })],
+			on
+		);
+		expect(pending).toHaveLength(1);
+		expect(pending[0]!.product_code).toBe("BBB");
+	});
+
+	test("server line maps match_source to draft", () => {
+		const [linked, declined, none] = toDrafts(
+			purchaseWith([
+				serverLine({
+					id: "a",
+					product_code: "X1",
+					match_source: "barcode",
+				}),
+				serverLine({
+					id: "b",
+					product_code: "X2",
+					match_source: "declined",
+				}),
+				serverLine({ id: "c" }),
+			])
+		);
+		expect(linked).toMatchObject({
+			product_code: "X1",
+			match_source: "barcode",
+			declinedCodeMatch: false,
+		});
+		expect(declined).toMatchObject({
+			match_source: "declined",
+			declinedCodeMatch: true,
+		});
+		expect(none).toMatchObject({ product_code: "", match_source: null });
+	});
+
+	test("payload includes product_code and declined_code_match", () => {
+		const d = { ...blankLine(), product_code: " AB-1 ", declinedCodeMatch: true };
+		expect(codeLinkPayload(d)).toEqual({
+			product_code: "AB-1",
+			declined_code_match: true,
+		});
+		expect(codeLinkPayload(blankLine())).toEqual({
+			product_code: null,
+			declined_code_match: false,
+		});
 	});
 });

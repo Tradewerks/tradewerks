@@ -493,6 +493,7 @@ router.get(
 			const limit = Number(req.query.limit);
 			const result = await getReconcileTargets(orgId, {
 				search: typeof req.query.q === "string" ? req.query.q : undefined,
+				similarTopUp: false,
 				...(Number.isFinite(limit) ? { limit } : {}),
 			});
 			if (result.err) return sendControllerErr(res, result);
@@ -511,6 +512,7 @@ router.get("/reconcile/targets", requirePermission("manage_inventory"), async (r
 		const result = await getReconcileTargets(orgId, {
 			search: typeof req.query.q === "string" ? req.query.q : undefined,
 			excludeId: typeof req.query.exclude_id === "string" ? req.query.exclude_id : undefined,
+			excludeProvisional: req.query.exclude_provisional === "true",
 			...(Number.isFinite(limit) ? { limit } : {}),
 		});
 		if (result.err) return sendControllerErr(res, result);

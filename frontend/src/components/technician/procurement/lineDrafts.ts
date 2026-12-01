@@ -1,5 +1,9 @@
 import type { ReconcileTarget } from "../../../api/inventory";
-import type { FieldPurchase, FieldPurchaseDisposition } from "../../../types/fieldPurchases";
+import type {
+	FieldPurchase,
+	FieldPurchaseDisposition,
+	FieldPurchaseMatchSource,
+} from "../../../types/fieldPurchases";
 
 /** A receipt line as the sheet holds it, before it is sent with the submit. */
 export interface LineDraft {
@@ -21,6 +25,12 @@ export interface LineDraft {
 	inventory_item_id: string;
 	/** The picked row itself, so the picker can show a name rather than an id. */
 	item: ReconcileTarget | null;
+	/** The part number the receipt printed; "" when it had none. */
+	product_code: string;
+	/** How the server linked `item`, as last saved. Display only; never sent. */
+	match_source: FieldPurchaseMatchSource | null;
+	/** "Not this item": the server must not auto-link this line from its code. */
+	declinedCodeMatch: boolean;
 	disposition: FieldPurchaseDisposition | "";
 	disposition_vehicle_id: string;
 	/** The technician has confirmed this line. Submit refuses while any is false. */
@@ -40,6 +50,9 @@ const EMPTY: Omit<LineDraft, "key" | "allocationKey"> = {
 	unit_price: "",
 	inventory_item_id: "",
 	item: null,
+	product_code: "",
+	match_source: null,
+	declinedCodeMatch: false,
 	// The common case by a distance: a part bought mid-job goes onto that job.
 	disposition: "non_stock",
 	disposition_vehicle_id: "",
@@ -97,6 +110,9 @@ export function toDrafts(
 			item: l.inventory_item
 				? { ...l.inventory_item, cost: null, provisional: false }
 				: null,
+			product_code: l.product_code ?? "",
+			match_source: l.match_source ?? null,
+			declinedCodeMatch: l.match_source === "declined",
 			disposition: l.disposition ?? "",
 			disposition_vehicle_id: l.disposition_vehicle_id ?? "",
 			// A line already confirmed stays confirmed; an extracted one starts
@@ -135,6 +151,7 @@ export interface ExtractedReceiptLine {
 	quantity: number;
 	unit_price: number;
 	line_total: number;
+	product_code: string | null;
 	confidence: number | null;
 	applied: boolean;
 }
@@ -186,11 +203,26 @@ export function draftsFromOcr(
 		description: l.description,
 		quantity: String(l.quantity),
 		unit_price: String(l.unit_price),
+		product_code: l.product_code ?? "",
 		// False whatever the provider scored, including not at all: verification is
 		// mandatory per line, and a null score is absence of evidence.
 		acknowledged: false,
 		ocrConfidence: l.confidence,
 	}));
+}
+
+/**
+ * The code-linking part of a submitted line. The server decides `match_source`, so
+ * only the code and the technician's rejection travel.
+ */
+export function codeLinkPayload(d: LineDraft): {
+	product_code: string | null;
+	declined_code_match: boolean;
+} {
+	return {
+		product_code: d.product_code.trim() || null,
+		declined_code_match: d.declinedCodeMatch,
+	};
 }
 
 /**

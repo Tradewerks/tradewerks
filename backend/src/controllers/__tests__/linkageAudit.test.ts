@@ -140,6 +140,7 @@ describe("getLinkageAudit", () => {
 				lines: 4,
 				value: 132.5,
 				match: null,
+				suggestions: [],
 			},
 		]);
 	});

@@ -45,6 +45,7 @@ import {
 import {
 	applySheetDisposition,
 	clampDestinations,
+	codeLinkPayload,
 	seedSheet,
 	startingSheetDisposition,
 	toDrafts,
@@ -521,6 +522,7 @@ function PurchaseSheet({ purchase }: { purchase: FieldPurchase }) {
 				quantity: Number(d.quantity),
 				unit_price: Number(d.unit_price),
 				inventory_item_id: d.inventory_item_id || null,
+				...codeLinkPayload(d),
 				// A refund's stock leaves wherever its purchase put it, so a
 				// disposition here would be a claim nothing reads.
 				disposition: isRefund ? null : d.disposition || null,

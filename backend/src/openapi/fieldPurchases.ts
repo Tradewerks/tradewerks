@@ -38,6 +38,10 @@ const fieldPurchase = z
 		reason: z.string().nullable(),
 		estimated_amount: decimal.nullable(),
 		vendor_name: z.string().nullable(),
+		vendor_phone: z
+			.string()
+			.nullable()
+			.describe("Phone printed on the receipt, as read"),
 		supplier_id: z.uuid().nullable(),
 		receipt_number: z.string().nullable(),
 		purchased_at: z.iso.datetime().nullable(),

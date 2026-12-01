@@ -87,7 +87,11 @@ export const qk = {
 		// the queue together without touching the rest of the inventory tree.
 		reconcileLines: (key: { name?: string; foldedName?: string; itemId?: string }) =>
 			[...inventoryRoot, "reconcile", "lines", key] as const,
-		reconcileTargets: (opts: { q?: string; excludeId?: string }) =>
+		reconcileTargets: (opts: {
+			q?: string;
+			excludeId?: string;
+			excludeProvisional?: boolean;
+		}) =>
 			[...inventoryRoot, "reconcile", "targets", opts] as const,
 		// movements/valueHistory take an opts object for the same reason
 		// consumptionTrend does: the History tab's range control is a SERVER-side

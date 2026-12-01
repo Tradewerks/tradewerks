@@ -371,6 +371,12 @@ export interface PaidCostReceipt {
 	// match). Both null means the origin was genuinely never recorded.
 	supplierId: string | null;
 	supplierName: string | null;
+	// "field_purchase" = bought by a technician in the field. supplierName then
+	// may be the receipt's vendor name (supplierId null) when no supplier entity
+	// was recorded; technicianName/fieldPurchaseId let the row link back.
+	source: "field_purchase" | "stock";
+	fieldPurchaseId: string | null;
+	technicianName: string | null;
 }
 
 export interface RecentSale {

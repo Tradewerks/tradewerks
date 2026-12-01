@@ -11,6 +11,7 @@ import PurchaseLineEditor, { type LineJobOption } from "../PurchaseLineEditor";
 import {
 	applySheetDisposition,
 	blankLine,
+	codeLinkPayload,
 	type ExtractedReceiptLine,
 	type LineDraft,
 	type SheetDisposition,
@@ -24,8 +25,16 @@ vi.mock("../../../../hooks/useVehicles", () => ({
 // Every line renders a CatalogItemPicker, which searches the catalog on the
 // server. Stubbed rather than left to fail: the picker has its own coverage and
 // a per-line network error here is noise, not signal.
+const { searchSpy } = vi.hoisted(() => ({
+	searchSpy: vi.fn((..._a: unknown[]) => ({
+		data: [] as unknown[],
+		isFetching: false,
+		error: null,
+	})),
+}));
+
 vi.mock("../../../../hooks/useInventory", () => ({
-	useCatalogSearchQuery: () => ({ data: [], isFetching: false, error: null }),
+	useCatalogSearchQuery: (...a: unknown[]) => searchSpy(...a),
 	useReconcileTargetsQuery: () => ({ data: [], isFetching: false, error: null }),
 }));
 
@@ -146,9 +155,7 @@ describe("saying which job a line was for", () => {
 		const select = screen.getByLabelText("Job") as HTMLSelectElement;
 		expect(select.value).toBe("a");
 		await user.selectOptions(select, "b");
-		expect(
-			(screen.getByLabelText("Job") as HTMLSelectElement).value
-		).toBe("b");
+		expect((screen.getByLabelText("Job") as HTMLSelectElement).value).toBe("b");
 	});
 
 	/**
@@ -190,9 +197,7 @@ describe("saying which job a line was for", () => {
 		expect([quantities[0]!.value, quantities[1]!.value]).toEqual(["1.5", "1.5"]);
 
 		// And the half that moved is tagged to the other job, which is the point.
-		const jobs = screen.getAllByLabelText(
-			"Job"
-		) as HTMLSelectElement[];
+		const jobs = screen.getAllByLabelText("Job") as HTMLSelectElement[];
 		expect([jobs[0]!.value, jobs[1]!.value]).toEqual(["a", "b"]);
 	});
 
@@ -281,6 +286,7 @@ describe("an extraction the purchase never applied", () => {
 		quantity: 2,
 		unit_price: 24.99,
 		line_total: 49.98,
+		product_code: null,
 		confidence: 0.93,
 		applied: false,
 		...over,
@@ -466,9 +472,10 @@ describe("the receipt-transcription path", () => {
 
 		const toggle = screen.getByRole("button", { name: /stock & billing/i });
 		await userEvent.click(toggle);
-		await userEvent.selectOptions(
-			screen.getByLabelText(/what happened to it/i),
-			"receive"
+		await userEvent.click(
+			within(
+				screen.getByRole("radiogroup", { name: /what happened to it/i })
+			).getByRole("radio", { name: "Added to stock" })
 		);
 		expect(within(toggle).getByText("To Warehouse")).toBeInTheDocument();
 	});
@@ -527,7 +534,9 @@ describe("stock & billing for all lines", () => {
 			["receive", "veh-1"],
 			["receive", "veh-1"],
 		]);
-		expect(summaries().every((t) => /Truck 12/.test(t) && /all items/.test(t))).toBe(true);
+		expect(summaries().every((t) => /Truck 12/.test(t) && /all items/.test(t))).toBe(
+			true
+		);
 	});
 
 	test("a line set on its own keeps its answer through a bulk change", async () => {
@@ -549,7 +558,10 @@ describe("stock & billing for all lines", () => {
 		expect(screen.getByText(/1 item set separately/)).toBeInTheDocument();
 		await user.click(within(bar()).getByRole("radio", { name: "Added to stock" }));
 		const last = onLines.mock.calls.at(-1)![0] as LineDraft[];
-		expect(last[1]).toMatchObject({ disposition_vehicle_id: "", dispositionPinned: true });
+		expect(last[1]).toMatchObject({
+			disposition_vehicle_id: "",
+			dispositionPinned: true,
+		});
 		expect(last[0]).toMatchObject({ disposition_vehicle_id: "veh-1" });
 	});
 
@@ -558,16 +570,22 @@ describe("stock & billing for all lines", () => {
 		const onLines = vi.fn();
 		render(<BulkHarness initial={[draft("A"), draft("B")]} onLines={onLines} />);
 		await user.click(screen.getAllByRole("button", { name: /stock & billing/i })[1]!);
-		// The select is the native one; the catalog picker is a combobox too.
-		const select = screen
-			.getAllByRole("combobox")
-			.find((el) => el.tagName === "SELECT")!;
-		await user.selectOptions(select, "receive");
-		expect((onLines.mock.calls.at(-1)![0] as LineDraft[])[1]!.dispositionPinned).toBe(true);
+		// The line's own group, not the sheet's answer above the lines.
+		await user.click(
+			within(
+				screen.getByRole("radiogroup", { name: /what happened to it/i })
+			).getByRole("radio", { name: "Added to stock" })
+		);
+		expect((onLines.mock.calls.at(-1)![0] as LineDraft[])[1]!.dispositionPinned).toBe(
+			true
+		);
 		expect(summaries()[1]).toMatch(/this item/);
 		await user.click(screen.getByRole("button", { name: "Make all match" }));
 		const last = onLines.mock.calls.at(-1)![0] as LineDraft[];
-		expect(last[1]).toMatchObject({ disposition: "non_stock", dispositionPinned: false });
+		expect(last[1]).toMatchObject({
+			disposition: "non_stock",
+			dispositionPinned: false,
+		});
 		expect(screen.queryByText(/set separately/)).not.toBeInTheDocument();
 	});
 
@@ -577,8 +595,14 @@ describe("stock & billing for all lines", () => {
 		render(
 			<BulkHarness
 				initial={[
-					draft("A", { disposition: "receive", disposition_vehicle_id: "veh-1" }),
-					draft("B", { disposition: "receive", disposition_vehicle_id: "veh-1" }),
+					draft("A", {
+						disposition: "receive",
+						disposition_vehicle_id: "veh-1",
+					}),
+					draft("B", {
+						disposition: "receive",
+						disposition_vehicle_id: "veh-1",
+					}),
 				]}
 				def={{ disposition: "receive", vehicleId: "veh-1" }}
 				onLines={onLines}
@@ -586,7 +610,10 @@ describe("stock & billing for all lines", () => {
 		);
 		await user.click(screen.getByRole("button", { name: /add item/i }));
 		const last = onLines.mock.calls.at(-1)![0] as LineDraft[];
-		expect(last[2]).toMatchObject({ disposition: "receive", disposition_vehicle_id: "veh-1" });
+		expect(last[2]).toMatchObject({
+			disposition: "receive",
+			disposition_vehicle_id: "veh-1",
+		});
 	});
 
 	test("a stock answer leaves a discount line on the job and says so", async () => {
@@ -600,13 +627,18 @@ describe("stock & billing for all lines", () => {
 		);
 		await user.click(within(bar()).getByRole("radio", { name: "Added to stock" }));
 		const last = onLines.mock.calls.at(-1)![0] as LineDraft[];
-		expect(last[1]).toMatchObject({ disposition: "non_stock", dispositionPinned: false });
+		expect(last[1]).toMatchObject({
+			disposition: "non_stock",
+			dispositionPinned: false,
+		});
 		expect(screen.getByText(/1 discount stays on the job/)).toBeInTheDocument();
 	});
 
 	test("no bar for a single line", () => {
 		render(<BulkHarness initial={[draft("A")]} />);
-		expect(screen.queryByRole("radiogroup", { name: /all items/i })).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("radiogroup", { name: /all items/i })
+		).not.toBeInTheDocument();
 	});
 
 	test("read-only: one sentence instead of the controls", () => {
@@ -615,14 +647,352 @@ describe("stock & billing for all lines", () => {
 				editable={false}
 				initial={[
 					draft("A"),
-					draft("B", { disposition: "receive", disposition_vehicle_id: "veh-1" }),
+					draft("B", {
+						disposition: "receive",
+						disposition_vehicle_id: "veh-1",
+					}),
 					draft("C"),
 				]}
 			/>
 		);
-		expect(screen.queryByRole("radiogroup", { name: /all items/i })).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("radiogroup", { name: /all items/i })
+		).not.toBeInTheDocument();
 		expect(
 			screen.getByText("2 consumed on job · 1 added to Truck 12")
 		).toBeInTheDocument();
+	});
+});
+
+describe("receipt code linking", () => {
+	const linked = (over: Partial<LineDraft> = {}) =>
+		draft("Contactor 40A", {
+			product_code: "AB-123",
+			match_source: "vendor_sku",
+			inventory_item_id: "item-1",
+			item: {
+				id: "item-1",
+				name: "Contactor 40A 2P",
+				sku: "C40",
+				unit: "ea",
+				cost: null,
+				provisional: false,
+			},
+			...over,
+		});
+
+	test("shows code under description", () => {
+		render(<Harness initial={[draft("Contactor", { product_code: "AB-123" })]} />);
+		expect(screen.getByText("AB-123")).toBeInTheDocument();
+	});
+
+	test("shows Matched by code tag with tier title", () => {
+		render(<Harness initial={[linked()]} />);
+		const tag = screen.getByText("Matched by code");
+		expect(tag).toHaveAttribute("title", "Vendor part no.");
+		expect(tag).toHaveAttribute("aria-label", "Matched by code: Vendor part no.");
+	});
+
+	test("shows the linked item's full name under the code", () => {
+		render(<Harness initial={[linked()]} />);
+		expect(screen.getByText("Linked to Contactor 40A 2P")).toBeInTheDocument();
+	});
+
+	test("a manual pick names no linked item", () => {
+		render(<Harness initial={[linked({ match_source: "manual" })]} />);
+		expect(screen.queryByText(/^Linked to/)).not.toBeInTheDocument();
+	});
+
+	test("Not this item clears item, sets declinedCodeMatch, opens a blank focused picker", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		function Spy() {
+			const [lines, setLines] = useState([linked()]);
+			return (
+				<PurchaseLineEditor
+					purchase={purchase}
+					editable
+					lines={lines}
+					onChange={(n) => {
+						onChange(n);
+						setLines(n);
+					}}
+				/>
+			);
+		}
+		render(<Spy />);
+		await user.click(screen.getByRole("button", { name: "Not this item" }));
+		const last = onChange.mock.calls.at(-1)![0] as LineDraft[];
+		expect(last[0]).toMatchObject({
+			inventory_item_id: "",
+			item: null,
+			declinedCodeMatch: true,
+		});
+		// The code would only find the item just rejected.
+		const box = screen.getByRole("combobox", { name: "Catalog item for this line" });
+		expect(box).toHaveValue("");
+		expect(box).toHaveFocus();
+		expect(box).toHaveAttribute("aria-expanded", "true");
+		expect(searchSpy).toHaveBeenLastCalledWith({ q: undefined }, true);
+		expect(searchSpy).not.toHaveBeenCalledWith({ q: "AB-123" }, true);
+		expect(screen.queryByText("Matched by code")).not.toBeInTheDocument();
+		expect(screen.queryByText(/^Linked to/)).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Find by code" })
+		).not.toBeInTheDocument();
+	});
+
+	test("picking after decline keeps declinedCodeMatch and sends declined_code_match", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		searchSpy.mockImplementation((..._a: unknown[]) => ({
+			data: [
+				{
+					id: "item-2",
+					name: "Other contactor",
+					sku: "C41",
+					unit: "ea",
+					cost: null,
+					provisional: false,
+				},
+			],
+			isFetching: false,
+			error: null,
+		}));
+		try {
+			render(
+				<PurchaseLineEditor
+					purchase={purchase}
+					editable
+					lines={[
+						linked({
+							item: null,
+							inventory_item_id: "",
+							match_source: "declined",
+							declinedCodeMatch: true,
+						}),
+					]}
+					onChange={onChange}
+				/>
+			);
+			expect(screen.queryByText("Matched by code")).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole("button", { name: "Not this item" })
+			).not.toBeInTheDocument();
+			await user.click(screen.getByRole("button", { name: /stock & billing/i }));
+			await user.click(
+				screen.getByRole("combobox", { name: "Catalog item for this line" })
+			);
+			await user.click(
+				await screen.findByRole("option", { name: /Other contactor/ })
+			);
+			const last = onChange.mock.calls.at(-1)![0] as LineDraft[];
+			expect(last[0]).toMatchObject({
+				inventory_item_id: "item-2",
+				declinedCodeMatch: true,
+			});
+			expect(codeLinkPayload(last[0]!).declined_code_match).toBe(true);
+		} finally {
+			searchSpy.mockImplementation(() => ({
+				data: [],
+				isFetching: false,
+				error: null,
+			}));
+		}
+	});
+
+	test("clearing a code-matched item declines the match", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		render(
+			<PurchaseLineEditor
+				purchase={purchase}
+				editable
+				lines={[linked()]}
+				onChange={onChange}
+			/>
+		);
+		await user.click(screen.getByRole("button", { name: /stock & billing/i }));
+		await user.click(screen.getByRole("button", { name: "Clear the selected item" }));
+		const last = onChange.mock.calls.at(-1)![0] as LineDraft[];
+		expect(last[0]).toMatchObject({ item: null, declinedCodeMatch: true });
+	});
+
+	test("clearing a manual pick on a coded line declines the code match", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		render(
+			<PurchaseLineEditor
+				purchase={purchase}
+				editable
+				lines={[linked({ match_source: "manual" })]}
+				onChange={onChange}
+			/>
+		);
+		await user.click(screen.getByRole("button", { name: /stock & billing/i }));
+		await user.click(screen.getByRole("button", { name: "Clear the selected item" }));
+		const last = onChange.mock.calls.at(-1)![0] as LineDraft[];
+		expect(last[0]).toMatchObject({
+			item: null,
+			match_source: "declined",
+			declinedCodeMatch: true,
+		});
+		expect(codeLinkPayload(last[0]!).declined_code_match).toBe(true);
+	});
+
+	test("clearing an item off an uncoded line declines nothing", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		render(
+			<PurchaseLineEditor
+				purchase={purchase}
+				editable
+				lines={[linked({ product_code: "", match_source: null })]}
+				onChange={onChange}
+			/>
+		);
+		await user.click(screen.getByRole("button", { name: /stock & billing/i }));
+		await user.click(screen.getByRole("button", { name: "Clear the selected item" }));
+		const last = onChange.mock.calls.at(-1)![0] as LineDraft[];
+		expect(last[0]).toMatchObject({
+			item: null,
+			match_source: null,
+			declinedCodeMatch: false,
+		});
+	});
+
+	test("hand-picking then clearing on a coded line still sends the decline", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		searchSpy.mockImplementation((..._a: unknown[]) => ({
+			data: [
+				{
+					id: "item-2",
+					name: "Other contactor",
+					sku: "C41",
+					unit: "ea",
+					cost: null,
+					provisional: false,
+				},
+			],
+			isFetching: false,
+			error: null,
+		}));
+		function Spy() {
+			const [lines, setLines] = useState([
+				draft("Contactor", { product_code: "AMBIG-1", disposition: "" }),
+			]);
+			return (
+				<PurchaseLineEditor
+					purchase={purchase}
+					editable
+					lines={lines}
+					onChange={(n) => {
+						onChange(n);
+						setLines(n);
+					}}
+				/>
+			);
+		}
+		try {
+			render(<Spy />);
+			await user.click(
+				screen.getByRole("combobox", { name: "Catalog item for this line" })
+			);
+			await user.click(
+				await screen.findByRole("option", { name: /Other contactor/ })
+			);
+			expect((onChange.mock.calls.at(-1)![0] as LineDraft[])[0]).toMatchObject({
+				match_source: "manual",
+				declinedCodeMatch: false,
+			});
+			await user.click(
+				screen.getByRole("button", { name: "Clear the selected item" })
+			);
+			const last = (onChange.mock.calls.at(-1)![0] as LineDraft[])[0]!;
+			expect(last).toMatchObject({
+				item: null,
+				match_source: "declined",
+				declinedCodeMatch: true,
+			});
+			expect(codeLinkPayload(last).declined_code_match).toBe(true);
+		} finally {
+			searchSpy.mockImplementation(() => ({
+				data: [],
+				isFetching: false,
+				error: null,
+			}));
+		}
+	});
+
+	describe("a coded line with no item", () => {
+		// Open from the start (no stock answer yet), so the picker is mounted.
+		const unlinked = () =>
+			draft("Contactor 2P 30A", { product_code: "AMBIG-1", disposition: "" });
+
+		test("does not search its code on mount", () => {
+			searchSpy.mockClear();
+			render(<Harness initial={[unlinked()]} />);
+			expect(
+				screen.getByRole("combobox", { name: "Catalog item for this line" })
+			).toHaveValue("");
+			expect(searchSpy).not.toHaveBeenCalledWith({ q: "AMBIG-1" }, true);
+		});
+
+		test("Find by code opens the picker searched on the code", async () => {
+			const user = userEvent.setup();
+			render(
+				<Harness
+					initial={[
+						draft("Contactor 2P 30A", {
+							product_code: "AMBIG-1",
+						}),
+					]}
+				/>
+			);
+			// Collapsed: the line already has its stock answer.
+			expect(
+				screen.queryByRole("combobox", {
+					name: "Catalog item for this line",
+				})
+			).not.toBeInTheDocument();
+			await user.click(screen.getByRole("button", { name: "Find by code" }));
+			const box = screen.getByRole("combobox", {
+				name: "Catalog item for this line",
+			});
+			expect(box).toHaveValue("AMBIG-1");
+			expect(box).toHaveFocus();
+			expect(box).toHaveAttribute("aria-expanded", "true");
+			expect(searchSpy).toHaveBeenLastCalledWith({ q: "AMBIG-1" }, true);
+		});
+
+		test("Find by code is not offered once the match was rejected or read-only", () => {
+			const { unmount } = render(
+				<Harness
+					initial={[
+						draft("Contactor", {
+							product_code: "AB-123",
+							match_source: "declined",
+							declinedCodeMatch: true,
+						}),
+					]}
+				/>
+			);
+			expect(
+				screen.queryByRole("button", { name: "Find by code" })
+			).not.toBeInTheDocument();
+			unmount();
+			render(
+				<PurchaseLineEditor
+					purchase={purchase}
+					editable={false}
+					lines={[unlinked()]}
+					onChange={vi.fn()}
+				/>
+			);
+			expect(
+				screen.queryByRole("button", { name: "Find by code" })
+			).not.toBeInTheDocument();
+		});
 	});
 });

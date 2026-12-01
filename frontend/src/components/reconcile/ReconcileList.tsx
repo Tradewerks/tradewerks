@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle, Inbox } from "lucide-react";
 import EmptyState from "../ui/EmptyState";
-import { OriginChip, RowSkeleton, TierChip } from "./reconcileUi";
+import { DuplicateChip, OriginChip, RowSkeleton, TierChip } from "./reconcileUi";
 import {
 	COL_LABEL,
 	ENTITY_LABELS,
@@ -255,6 +255,7 @@ function ProvisionalRow({
 						No cost
 					</span>
 				)}
+				{row.suggestions.length >= 1 && <DuplicateChip />}
 				<OriginChip origin={row.origin} />
 			</span>
 		</button>

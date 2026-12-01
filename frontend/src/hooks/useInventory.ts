@@ -429,12 +429,17 @@ export const useReconcileLinesQuery = (key: {
 
 /** Search runs on the server, so the catalog never has to reach the client whole. */
 export const useReconcileTargetsQuery = (
-	opts: { q?: string; excludeId?: string },
+	opts: { q?: string; excludeId?: string; excludeProvisional?: boolean },
 	enabled = true
 ) =>
 	useQuery({
 		queryKey: qk.inventory.reconcileTargets(opts),
-		queryFn: () => inventoryApi.getReconcileTargets({ q: opts.q, exclude_id: opts.excludeId }),
+		queryFn: () =>
+			inventoryApi.getReconcileTargets({
+				q: opts.q,
+				exclude_id: opts.excludeId,
+				exclude_provisional: opts.excludeProvisional,
+			}),
 		enabled,
 		staleTime: 30_000,
 		placeholderData: keepPreviousData,
@@ -522,6 +527,8 @@ export const useMergeItemMutation = () => {
 			orgApi.mergeItem(itemId, targetId),
 		onSuccess: async () => {
 			await qc.invalidateQueries({ queryKey: qk.inventory.provisional });
+			// The Needs-detail row lives in the reconcile queue, a separate key.
+			await qc.invalidateQueries({ queryKey: qk.inventory.reconcile() });
 			await invalidate.warehouse(qc);
 		},
 	});
@@ -533,6 +540,8 @@ export const useRejectItemMutation = () => {
 		mutationFn: (itemId: string) => orgApi.rejectItem(itemId),
 		onSuccess: async () => {
 			await qc.invalidateQueries({ queryKey: qk.inventory.provisional });
+			// Drops the Needs-detail row and brings its unlinked lines back as Unmapped names.
+			await qc.invalidateQueries({ queryKey: qk.inventory.reconcile() });
 		},
 	});
 };

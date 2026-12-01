@@ -48,6 +48,8 @@ const nullableText = (max: number) =>
 export const NOTE_MAX = 2000;
 export const DESCRIPTION_MAX = 200;
 export const VENDOR_NAME_MAX = 120;
+// Matches what the OCR providers keep of a printed phone.
+export const VENDOR_PHONE_MAX = 40;
 
 // ---------------------------------------------------------------------------
 // Grants
@@ -129,6 +131,11 @@ const lineSchema = z.object({
 	// tell a line OCR produced from one somebody typed. Without it the sheet
 	// re-offers every extracted line and the receipt doubles.
 	ocr_confidence: z.number().min(0).max(1).nullable().optional(),
+	// The printed part number. `match_source` is deliberately not an input: the
+	// server alone decides how a line was linked, and zod strips what it is sent.
+	product_code: z.string().trim().max(100).nullable().optional(),
+	// The technician refused the code's suggested link; matching stays off.
+	declined_code_match: z.boolean().optional(),
 }).superRefine((l, ctx) => {
 	// A discount is not a part. Received into a truck it would move stock at a
 	// negative cost and value the shelf below zero.
@@ -159,6 +166,7 @@ export const updatePurchaseSchema = z.object({
 	field_reviews: fieldReviewsSchema,
 	reason: nullableText(NOTE_MAX),
 	vendor_name: nullableText(VENDOR_NAME_MAX),
+	vendor_phone: nullableText(VENDOR_PHONE_MAX),
 	supplier_id: z.string().uuid().nullable().optional(),
 	// OCR's proposal, same as supplier_id: visible and correctable, never a refusal
 	// nobody can see or fix.

@@ -130,6 +130,8 @@ function setQueue(opts: {
 	}[];
 	provisional?: ProvisionalRow[];
 	itemTotals?: { item_id: string; lines: bigint; value: number }[];
+	/** Active, complete catalog items the audit's catalog read returns. */
+	catalog?: { id: string; name: string; sku: string | null; alt_ids: string[] }[];
 }) {
 	mockDb.$queryRaw
 		.mockResolvedValueOnce(opts.counts ?? [])
@@ -143,7 +145,7 @@ function setQueue(opts: {
 	mockDb.inventory_item.findMany.mockImplementation((async (args: any) => {
 		const where = args?.where ?? {};
 		// Only the audit's catalog read asks for non-provisional rows.
-		if (where.provisional === false) return [];
+		if (where.provisional === false) return opts.catalog ?? [];
 		const rows = opts.provisional ?? [];
 		const ids: string[] | undefined = where.id?.in;
 		// Answered in table order rather than in id order, because an SQL `IN`
@@ -588,5 +590,136 @@ describe("approveProvisionalItem — adopting needs a cost basis", () => {
 		const result = await approveProvisionalItem("item-1", ORG, { cost: 5 });
 
 		expect(result.err).toBe("Provisional item not found");
+	});
+});
+
+describe("reconcile suggestions", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockDb.$queryRaw.mockReset();
+		mockDb.inventory_item.findMany.mockReset();
+		mockDb.unmapped_part_decision.findMany.mockReset().mockResolvedValue([]);
+	});
+
+	const name = (n: string, value = 100) => ({
+		name: n,
+		lines: 1n,
+		value,
+		entities: ["quote"],
+		name_total: 1n,
+		value_total: value,
+	});
+	const cat = (id: string, n: string, sku: string | null = null) => ({
+		id,
+		name: n,
+		sku,
+		alt_ids: [],
+	});
+
+	it("leads with the exact match, then similar hits, without duplicating it", async () => {
+		setQueue({
+			names: [name("Foil tape 2in")],
+			catalog: [
+				cat("a", "Foil tape 2in", "FT-2"),
+				cat("b", "Foil tape 3in"),
+				cat("c", "Compressor"),
+			],
+		});
+
+		const [row] = (await getReconcileQueue(ORG)).queue!.unmapped;
+
+		expect(row.match).toMatchObject({ inventory_item_id: "a", tier: "exact" });
+		expect(row.suggestions[0]).toEqual(row.match);
+		expect(row.suggestions.map((s) => [s.inventory_item_id, s.tier])).toEqual([
+			["a", "exact"],
+			["b", "similar"],
+		]);
+	});
+
+	it("offers a similar item without inventing a match", async () => {
+		setQueue({
+			names: [name("FOIL TAPE 2IN X 60YD")],
+			catalog: [cat("b", "Foil tape 2in"), cat("c", "Compressor")],
+		});
+
+		const [row] = (await getReconcileQueue(ORG)).queue!.unmapped;
+
+		expect(row.match).toBeNull();
+		expect(row.suggestions).toHaveLength(1);
+		expect(row.suggestions[0]).toMatchObject({ inventory_item_id: "b", tier: "similar" });
+	});
+
+	it("caps suggestions at three, the match counting toward them", async () => {
+		setQueue({
+			names: [name("Foil tape")],
+			catalog: [
+				cat("a", "Foil tape"),
+				cat("b", "Foil tape 2in"),
+				cat("c", "Foil tape 3in"),
+				cat("d", "Foil tape 4in"),
+			],
+		});
+
+		const [row] = (await getReconcileQueue(ORG)).queue!.unmapped;
+
+		expect(row.suggestions).toHaveLength(3);
+		expect(row.suggestions[0].tier).toBe("exact");
+	});
+
+	it("suggests a complete item for a provisional row", async () => {
+		setQueue({
+			provisional: [provisionalRow({ id: "p1", name: "FOIL TAPE 2IN X 60YD" })],
+			catalog: [cat("b", "Foil tape 2in"), cat("c", "Compressor")],
+		});
+
+		const [row] = (await getReconcileQueue(ORG)).queue!.provisional;
+
+		expect(row.suggestions).toEqual([
+			{ inventory_item_id: "b", name: "Foil tape 2in", sku: null, tier: "similar" },
+		]);
+	});
+
+	it("never suggests another provisional item, or the row itself", async () => {
+		setQueue({
+			provisional: [
+				provisionalRow({ id: "p1", name: "Foil tape 2in" }),
+				provisionalRow({ id: "p2", name: "FOIL TAPE 2IN X 60YD" }),
+			],
+			catalog: [],
+		});
+
+		const rows = (await getReconcileQueue(ORG)).queue!.provisional;
+
+		expect(rows.map((r) => r.suggestions)).toEqual([[], []]);
+	});
+
+	it("excludes the row's own id even if it appears in the catalog", async () => {
+		setQueue({
+			provisional: [provisionalRow({ id: "p1", name: "Foil tape 2in" })],
+			catalog: [cat("p1", "Foil tape 2in")],
+		});
+
+		const [row] = (await getReconcileQueue(ORG)).queue!.provisional;
+
+		expect(row.suggestions).toEqual([]);
+	});
+
+	it("reads the catalog once however many rows the queue has", async () => {
+		const catalogReads = () =>
+			mockDb.inventory_item.findMany.mock.calls.filter(
+				(c) => c[0]?.where?.provisional === false,
+			).length;
+		setQueue({
+			names: [name("Foil tape 2in"), name("Copper pipe"), name("Flux paste")],
+			provisional: [
+				provisionalRow({ id: "p1", name: "Foil tape x" }),
+				provisionalRow({ id: "p2", name: "Pipe cutter" }),
+			],
+			catalog: [cat("a", "Foil tape 2in")],
+		});
+
+		await getReconcileQueue(ORG);
+
+		expect(catalogReads()).toBe(1);
 	});
 });

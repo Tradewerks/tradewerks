@@ -75,4 +75,23 @@ describe("CatalogItemPicker", () => {
 
 		expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 	});
+
+	test("with openOnFocus off, focus alone keeps the list shut and a click opens it", async () => {
+		const user = userEvent.setup();
+		render(
+			<CatalogItemPicker
+				value={null}
+				onChange={() => {}}
+				ariaLabel="Catalog item"
+				openOnFocus={false}
+			/>
+		);
+		const input = screen.getByRole("combobox");
+
+		input.focus();
+		expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+		await user.click(input);
+		expect(screen.getByRole("listbox")).toBeInTheDocument();
+	});
 });

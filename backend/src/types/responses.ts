@@ -67,6 +67,8 @@ export const ErrorCodes = {
 	// a seat), not a retry or a role change.
 	SEAT_LIMIT_REACHED: 'SEAT_LIMIT_REACHED',
 	QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
+	// Approving a field purchase with no supplier linked; the fix is the supplier picker.
+	SUPPLIER_REQUIRED: 'SUPPLIER_REQUIRED',
 	REQUEST_OPEN: 'REQUEST_OPEN',
 	REQUEST_CLOSED: 'REQUEST_CLOSED',
 	// Its own code so the register page shows "paused" rather than a generic failure.

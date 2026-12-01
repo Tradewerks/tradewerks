@@ -95,6 +95,15 @@ export interface FieldPurchaseGrant {
 	revoked_by: { id: string; name: string } | null;
 }
 
+/** How the server linked a line to its catalog item; null when it has not. */
+export type FieldPurchaseMatchSource =
+	| "vendor_sku"
+	| "barcode"
+	| "sku"
+	| "alt_id"
+	| "manual"
+	| "declined";
+
 export interface FieldPurchaseLine {
 	id: string;
 	description: string;
@@ -102,6 +111,9 @@ export interface FieldPurchaseLine {
 	unit_price: string;
 	line_total: string;
 	inventory_item_id: string | null;
+	/** The part number as printed on the receipt, when the line carried one. */
+	product_code: string | null;
+	match_source: FieldPurchaseMatchSource | null;
 	disposition: FieldPurchaseDisposition | null;
 	disposition_location: StockLocationType | null;
 	disposition_vehicle_id: string | null;
@@ -165,6 +177,8 @@ export interface FieldPurchase {
 	reason: string | null;
 	estimated_amount: string | null;
 	vendor_name: string | null;
+	/** As printed on the receipt; seeds the phone when a supplier is created from it. */
+	vendor_phone: string | null;
 	supplier_id: string | null;
 	purchased_at: string | null;
 	subtotal: string;
@@ -295,6 +309,7 @@ export interface FieldPurchaseExtraction {
 		quantity: number;
 		unit_price: number;
 		line_total: number;
+		product_code: string | null;
 		confidence: number | null;
 		/** Whether the server wrote this line onto the purchase. */
 		applied: boolean;
