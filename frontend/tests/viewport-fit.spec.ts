@@ -120,6 +120,36 @@ for (const vp of VIEWPORTS) {
 	});
 }
 
+// Before the short-screen pass the split panes got ~38% of a 590px window and the
+// verdict cards sat below the fold. The header bands must stay out of their way.
+for (const vp of VIEWPORTS.filter((v) => v.height < 800)) {
+	test.describe(`reconcile panes @ ${vp.name}`, () => {
+		test.use({ viewport: { width: vp.width, height: vp.height } });
+
+		for (const tab of ["unmapped", "detail"]) {
+			test(`${tab} tab gives the panes half the window and shows the verdicts`, async ({
+				page,
+			}) => {
+				await loginAsDispatcher(page);
+				await settle(page, `/dispatch/inventory/reconcile?tab=${tab}`);
+				const row = page.locator("main button[data-row-key]").first();
+				test.skip((await row.count()) === 0, "seed has no rows on this tab");
+				await row.click();
+				await expect(page.getByRole("heading", { name: "What is this?" })).toBeVisible();
+
+				const split = await page
+					.locator("main .rounded-lg.border-border.overflow-hidden > div")
+					.last()
+					.evaluate((el) => el.getBoundingClientRect().height);
+				expect(split).toBeGreaterThanOrEqual(vp.height * 0.5);
+				expect(
+					await isInView(page.getByRole("heading", { name: "What is this?" }))
+				).toBe(true);
+			});
+		}
+	});
+}
+
 const REVIEW_SCROLLER = "#fp-panel-queue header + div";
 
 async function openFirstReview(page: Page, search?: string) {

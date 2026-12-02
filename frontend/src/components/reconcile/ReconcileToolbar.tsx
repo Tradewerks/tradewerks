@@ -110,60 +110,67 @@ export default function ReconcileToolbar({
 
 	return (
 		<div className="border-b border-border">
-			{/* Scrolls rather than wraps: reflowed onto two lines it stops reading as one rail. */}
-			<div className="overflow-x-auto px-3 pt-2">
-				<SegmentedToggle<ReconcileTab>
-					value={filters.tab}
-					options={tabs}
-					onChange={(id) => patch({ tab: id })}
-					ariaLabel="Reconcile view"
-					variant="flat"
-				/>
-			</div>
+			{/* Short screens: rail and refinements share one row; each band costs pane height. */}
+			<div className="short:flex short:items-center">
+				{/* Scrolls rather than wraps: reflowed onto two lines it stops reading as one rail. */}
+				<div className="overflow-x-auto px-3 pt-2 short:shrink-0 short:pr-0 short:pt-0">
+					<SegmentedToggle<ReconcileTab>
+						value={filters.tab}
+						options={tabs}
+						onChange={(id) => patch({ tab: id })}
+						ariaLabel="Reconcile view"
+						variant="flat"
+					/>
+				</div>
 
-			<div className="flex flex-wrap items-center gap-2 px-3 py-2">
-				<SearchBar
-					placeholder="Part name or SKU…"
-					value={draft}
-					onChange={setDraft}
-					className="min-w-[12rem] flex-1 [&_input]:h-9 [&_input]:py-0"
-				/>
-				{showOrigin && (
+				<div className="flex flex-wrap items-center gap-2 px-3 py-2 short:min-w-0 short:flex-1 short:py-1.5">
+					<SearchBar
+						placeholder="Part name or SKU…"
+						value={draft}
+						onChange={setDraft}
+						className="min-w-[12rem] flex-1 [&_input]:h-9 [&_input]:py-0"
+					/>
+					{showOrigin && (
+						<DropdownFilter
+							values={
+								filters.origin
+									? [filters.origin]
+									: []
+							}
+							onChange={(value) =>
+								patch({
+									origin:
+										(value as ItemOrigin) ??
+										null,
+								})
+							}
+							options={ORIGIN_OPTIONS}
+							placeholder="Origin"
+							allLabel="All origins"
+							exclusive
+						/>
+					)}
 					<DropdownFilter
-						values={filters.origin ? [filters.origin] : []}
+						values={[filters.sort]}
 						onChange={(value) =>
 							patch({
-								origin:
-									(value as ItemOrigin) ??
-									null,
+								sort:
+									(value as ReconcileSort) ??
+									"value_desc",
 							})
 						}
-						options={ORIGIN_OPTIONS}
-						placeholder="Origin"
-						allLabel="All origins"
+						options={SORT_OPTIONS}
+						placeholder="Sort"
 						exclusive
+						// Ordering always has an answer, so there is nothing to clear back to.
+						hideAll
 					/>
-				)}
-				<DropdownFilter
-					values={[filters.sort]}
-					onChange={(value) =>
-						patch({
-							sort:
-								(value as ReconcileSort) ??
-								"value_desc",
-						})
-					}
-					options={SORT_OPTIONS}
-					placeholder="Sort"
-					exclusive
-					// Ordering always has an answer, so there is nothing to clear back to.
-					hideAll
-				/>
+				</div>
 			</div>
 
 			{/* One decision for everything the catalog already agrees with by name. */}
 			{bulk && bulk.count > 0 && (
-				<div className="flex flex-wrap items-center gap-2 border-t border-primary-border bg-primary-bg px-3 py-2">
+				<div className="flex flex-wrap items-center gap-2 border-t border-primary-border bg-primary-bg px-3 py-2 short:py-1">
 					<Wand2
 						size={14}
 						className="flex-shrink-0 text-primary-text"
@@ -188,7 +195,7 @@ export default function ReconcileToolbar({
 						type="button"
 						onClick={bulk.onAccept}
 						disabled={bulk.isPending}
-						className={`inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3 text-xs font-semibold text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
+						className={`inline-flex h-8 short:h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3 text-xs font-semibold text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
 					>
 						{bulk.isPending
 							? "Linking…"
