@@ -1,13 +1,16 @@
-﻿import { useRef, useState, useEffect } from "react";
+﻿import { useRef, useState, useEffect, useId } from "react";
 import FullPopup from "../ui/FullPopup";
 import { PriorityValues } from "../../types/common";
 import { type CreateJobInput } from "../../types/jobs";
 import type { Request } from "../../types/requests";
 import { normalizeCoords, type Coordinates, type GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { focusFirstInvalid } from "../ui/forms/formErrors";
 import { errorMessage } from "../../util/util";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
+import { LABEL } from "../ui/forms/fieldStyles";
 
 interface ConvertToJobProps {
 	isModalOpen: boolean;
@@ -35,6 +38,7 @@ export default function ConvertToJob({
 	const [nameError, setNameError] = useState<string | null>(null);
 	const [addressError, setAddressError] = useState<string | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
 
 	useEffect(() => {
 		if (isModalOpen && priorityRef.current) {
@@ -61,16 +65,6 @@ export default function ConvertToJob({
 		setAddressError(null);
 	};
 
-	const priorityEntries = (
-		<>
-			{PriorityValues.map((v) => (
-				<option key={v} value={v} className="text-black">
-					{v}
-				</option>
-			))}
-		</>
-	);
-
 	const invokeConvert = async () => {
 		if (!nameRef.current || !descRef.current || !priorityRef.current || isLoading)
 			return;
@@ -90,14 +84,17 @@ export default function ConvertToJob({
 
 		let hasError = false;
 		if (!nameValue) {
-			setNameError("Job name is required");
+			setNameError("Required");
 			hasError = true;
 		}
 		if (!geoData?.address) {
-			setAddressError("Job address is required");
+			setAddressError("Required");
 			hasError = true;
 		}
-		if (hasError) return;
+		if (hasError) {
+			focusFirstInvalid();
+			return;
+		}
 
 		setIsLoading(true);
 		try {
@@ -143,23 +140,27 @@ export default function ConvertToJob({
 			<div className="flex-1 overflow-y-auto px-4 lg:px-6 py-4 lg:py-5 space-y-3 lg:space-y-4">
 				{/* Job Name */}
 				<div>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Job Name *
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={nameError}
+						required
+						className={LABEL}
+					>
+						Job Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						placeholder="Job Name"
-						className="border border-border px-2.5 py-1.5 lg:py-2 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors"
+						aria-invalid={!!nameError}
+						aria-describedby={describedBy(`${fid}-name-msg`, nameError)}
+						className={`border border-border px-2.5 py-1.5 lg:py-2 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors ${nameError ? FIELD_INVALID : ""}`}
 						disabled={isLoading}
 						ref={nameRef}
 						defaultValue={request.title}
 						onChange={() => setNameError(null)}
 					/>
-					{nameError && (
-						<p className="text-error-text text-xs mt-0.5">
-							{nameError}
-						</p>
-					)}
 				</div>
 
 				{/* Description */}
@@ -178,10 +179,13 @@ export default function ConvertToJob({
 
 				{/* Address */}
 				<div className="relative" style={{ zIndex: 50 }}>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Job Address *
-					</label>
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`} error={addressError} required className={LABEL}>
+						Job Address
+					</FieldLabel>
 					<AddressForm
+						id={`${fid}-address`}
+						error={!!(addressError)}
+						aria-describedby={describedBy(`${fid}-address-msg`, addressError)}
 						mode={request.address ? "edit" : "create"}
 						originalValue={request.address || ""}
 						originalCoords={requestCoords}
@@ -189,23 +193,12 @@ export default function ConvertToJob({
 						handleChange={handleChangeAddress}
 						handleClear={handleClearAddress}
 					/>
-					{addressError && (
-						<p className="text-error-text text-xs mt-0.5">
-							{addressError}
-						</p>
-					)}
 				</div>
 
 				{/* Priority */}
-				<div>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Priority
-					</label>
-					<Dropdown
-						refToApply={priorityRef}
-						entries={priorityEntries}
-					/>
-				</div>
+				<PrioritySelect
+					refToApply={priorityRef}
+				/>
 
 				{/* Note */}
 				<div className="p-3 bg-warning-bg border border-warning-border rounded-md">
@@ -219,22 +212,24 @@ export default function ConvertToJob({
 
 			{/* Footer */}
 			<div className="border-t border-border-subtle flex-shrink-0">
-				<FormErrorBanner message={submitError} className="mx-4 lg:mx-6 mt-3" />
-				<div className="flex items-center justify-end gap-2 px-4 lg:px-6 py-3 lg:py-4">
-					<button
-						onClick={() => setIsModalOpen(false)}
-						disabled={isLoading}
-						className="px-4 py-2 text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-surface rounded-md border border-border transition-colors disabled:opacity-50"
-					>
-						Cancel
-					</button>
-					<button
-						onClick={invokeConvert}
-						disabled={isLoading}
-						className="px-4 py-2 text-sm font-medium bg-primary-hover hover:bg-primary-active text-on-primary rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						{isLoading ? "Creating..." : "Create Job"}
-					</button>
+				<div className="flex items-center justify-between gap-3 px-4 lg:px-6 py-3 lg:py-4">
+					<FormFooterError message={submitError} />
+					<div className="flex items-center gap-2 flex-shrink-0">
+						<button
+							onClick={() => setIsModalOpen(false)}
+							disabled={isLoading}
+							className="px-4 py-2 text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-surface rounded-md border border-border transition-colors disabled:opacity-50"
+						>
+							Cancel
+						</button>
+						<button
+							onClick={invokeConvert}
+							disabled={isLoading}
+							className="px-4 py-2 text-sm font-medium bg-primary-hover hover:bg-primary-active text-on-primary rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{isLoading ? "Creating..." : "Create Job"}
+						</button>
+					</div>
 				</div>
 			</div>
 		</div>

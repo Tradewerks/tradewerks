@@ -13,6 +13,7 @@ export function documentErrorResponse(result: {
 	err: string;
 	conflict?: boolean;
 	notFound?: boolean;
+	fields?: Record<string, string>;
 }) {
 	if (result.conflict) {
 		return {
@@ -28,6 +29,12 @@ export function documentErrorResponse(result: {
 	}
 	return {
 		status: 422,
-		body: createErrorResponse(ErrorCodes.VALIDATION_ERROR, result.err),
+		body: createErrorResponse(
+			ErrorCodes.VALIDATION_ERROR,
+			result.err,
+			undefined,
+			undefined,
+			result.fields,
+		),
 	};
 }

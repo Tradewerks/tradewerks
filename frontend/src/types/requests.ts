@@ -97,28 +97,28 @@ export interface UpdateRequestInput {
 }
 
 export const CreateRequestSchema = z.object({
-	client_id: z.string().uuid("Invalid client ID"),
-	title: z.string().min(1, "Title is required"),
-	description: z.string().min(1, "Description is required"),
+	client_id: z.string().uuid("Select a client"),
+	title: z.string().min(1, "Required"),
+	description: z.string().min(1, "Required"),
 	priority: z.enum(PriorityValues).default("Medium"),
 	address: z.string().optional(),
 	coords: CoordinatesSchema.optional(),
 	status: z.enum(RequestStatusValues).optional(),
 	requires_quote: z.boolean().default(false),
-	estimated_value: z.number().min(0).optional().nullable(),
+	estimated_value: z.number().min(0, "Must be 0 or more").optional().nullable(),
 	source: z.string().optional().or(z.literal("")).nullable(),
 	source_reference: z.string().optional().or(z.literal("")).nullable(),
 });
 
 export const UpdateRequestSchema = z.object({
-	title: z.string().min(1, "Title is required").optional(),
-	description: z.string().min(1, "Description is required").optional(),
+	title: z.string().min(1, "Required").optional(),
+	description: z.string().min(1, "Required").optional(),
 	priority: z.enum(PriorityValues).optional(),
 	address: z.string().optional(),
 	coords: CoordinatesSchema.optional(),
 	status: z.enum(RequestStatusValues).optional(),
 	requires_quote: z.boolean().optional(),
-	estimated_value: z.number().min(0).optional().nullable(),
+	estimated_value: z.number().min(0, "Must be 0 or more").optional().nullable(),
 	source: z.string().optional().or(z.literal("")).nullable(),
 	source_reference: z.string().optional().or(z.literal("")).nullable(),
 	cancellation_reason: z.string().optional().or(z.literal("")).nullable(),

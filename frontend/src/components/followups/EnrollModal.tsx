@@ -1,11 +1,15 @@
-import { useState } from "react";
-import type { ZodError } from "zod";
+import { useId, useMemo, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import FullPopup from "../ui/FullPopup";
 import ClientPicker from "../clients/ClientPicker";
 import { useSequencesQuery } from "../../hooks/useFollowups";
 import { EnrollSchema, type EnrollInput } from "../../types/followups";
 import { LABEL, INPUT } from "./shared";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { useRevealedErrors, zodFieldErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import Dropdown from "../ui/Dropdown";
 
 interface EnrollModalProps {
 	isModalOpen: boolean;
@@ -21,37 +25,31 @@ export default function EnrollModal({ isModalOpen, onClose, isPending, onSubmit 
 	const [sequenceId, setSequenceId] = useState("");
 	const [recipientEmail, setRecipientEmail] = useState("");
 	const [scheduledAt, setScheduledAt] = useState("");
-	const [errors, setErrors] = useState<ZodError | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const bodyRef = useRef<HTMLDivElement>(null);
 
 	const activeSequences = (sequences ?? []).filter((s) => s.is_active);
 	const selectedSequence = activeSequences.find((s) => s.id === sequenceId);
 	const isReminderSequence = selectedSequence?.trigger_type === "visit_scheduled";
 
-	const fieldErrors = (field: string) => errors?.issues.filter((e) => e.path[0] === field) ?? [];
-
-	const handleSubmit = async () => {
-		const raw = {
+	const fieldErrors = useMemo((): FieldErrors => {
+		const parsed = EnrollSchema.safeParse({
 			sequence_id: sequenceId,
 			client_id: clientId,
 			recipient_email: recipientEmail.trim() || null,
 			scheduled_at: scheduledAt || null,
-		};
-
-		const parsed = EnrollSchema.safeParse(raw);
-		if (!parsed.success) {
-			setErrors(parsed.error);
-			return;
-		}
-
+		});
+		const out: FieldErrors = parsed.success ? {} : { ...zodFieldErrors(parsed.error) };
 		// A reminder (visit_scheduled) sequence fires relative to a visit time; without
 		// it the first step would send immediately. Require the anchor date here.
-		if (isReminderSequence && !scheduledAt) {
-			setSubmitError("This reminder sequence needs a scheduled visit time.");
-			return;
-		}
+		if (isReminderSequence && !scheduledAt) out.scheduled_at = "Required";
+		return out;
+	}, [sequenceId, clientId, recipientEmail, scheduledAt, isReminderSequence]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors, () => bodyRef.current);
 
-		setErrors(null);
+	const handleSubmit = async () => {
+		if (!attempt()) return;
 		setSubmitError(null);
 
 		const data: EnrollInput = {
@@ -64,7 +62,7 @@ export default function EnrollModal({ isModalOpen, onClose, isPending, onSubmit 
 		try {
 			await onSubmit(data);
 		} catch (e) {
-			setSubmitError(e instanceof Error ? e.message : "Failed to enroll client.");
+			setSubmitError(errorMessage(e, "Failed to enroll client."));
 		}
 	};
 
@@ -83,42 +81,48 @@ export default function EnrollModal({ isModalOpen, onClose, isPending, onSubmit 
 				</button>
 			</div>
 
-			<div className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4">
+			<div ref={bodyRef} className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4">
 				<div>
-					<label className={LABEL}>Client *</label>
+					<FieldLabel error={errors.client_id} required className={LABEL}>
+						Client
+					</FieldLabel>
 					<ClientPicker
 						value={clientId}
 						onChange={setClientId}
 						placeholder="─Select a client─"
 						disabled={isPending}
+						error={!!errors.client_id}
 					/>
-					{fieldErrors("client_id").map((err) => (
-						<p className="mt-1 text-xs text-error-text" key={err.message}>
-							{err.message}
-						</p>
-					))}
 				</div>
 
 				<div>
-					<label className={LABEL}>Sequence *</label>
-					<select
-						value={sequenceId}
-						onChange={(e) => setSequenceId(e.target.value)}
-						className={INPUT}
-						disabled={isPending}
+					<FieldLabel
+						htmlFor={`${fid}-sequence`}
+						messageId={`${fid}-sequence-msg`}
+						error={errors.sequence_id}
+						required
+						className={LABEL}
 					>
-						<option value="">─Select a sequence─</option>
-						{activeSequences.map((s) => (
-							<option key={s.id} value={s.id}>
-								{s.name}
-							</option>
-						))}
-					</select>
-					{fieldErrors("sequence_id").map((err) => (
-						<p className="mt-1 text-xs text-error-text" key={err.message}>
-							{err.message}
-						</p>
-					))}
+						Sequence
+					</FieldLabel>
+					<Dropdown
+						id={`${fid}-sequence`}
+						value={sequenceId}
+						onChange={(v) => setSequenceId(v)}
+						error={!!errors.sequence_id}
+						aria-describedby={describedBy(`${fid}-sequence-msg`, errors.sequence_id)}
+						disabled={isPending}
+						entries={
+							<>
+								<option value="">─Select a sequence─</option>
+								{activeSequences.map((s) => (
+									<option key={s.id} value={s.id}>
+										{s.name}
+									</option>
+								))}
+							</>
+						}
+					/>
 					{activeSequences.length === 0 && (
 						<p className="mt-1 text-xs text-text-muted">
 							No active sequences available. Activate a sequence first.
@@ -127,31 +131,45 @@ export default function EnrollModal({ isModalOpen, onClose, isPending, onSubmit 
 				</div>
 
 				<div>
-					<label className={LABEL}>Recipient Email Override</label>
+					<FieldLabel
+						htmlFor={`${fid}-email`}
+						messageId={`${fid}-email-msg`}
+						error={errors.recipient_email}
+						className={LABEL}
+					>
+						Recipient Email Override
+					</FieldLabel>
 					<input
+						id={`${fid}-email`}
 						type="email"
 						value={recipientEmail}
 						onChange={(e) => setRecipientEmail(e.target.value)}
-						className={INPUT}
+						aria-invalid={!!errors.recipient_email}
+						aria-describedby={describedBy(`${fid}-email-msg`, errors.recipient_email)}
+						className={`${INPUT} ${errors.recipient_email ? FIELD_INVALID : ""}`}
 						placeholder="Leave blank to use the client's primary contact"
 						disabled={isPending}
 					/>
-					{fieldErrors("recipient_email").map((err) => (
-						<p className="mt-1 text-xs text-error-text" key={err.message}>
-							{err.message}
-						</p>
-					))}
 				</div>
 
 				<div>
-					<label className={LABEL}>
-						Scheduled At{isReminderSequence ? " *" : ""}
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-scheduled`}
+						messageId={`${fid}-scheduled-msg`}
+						error={errors.scheduled_at}
+						required={isReminderSequence}
+						className={LABEL}
+					>
+						Scheduled At
+					</FieldLabel>
 					<input
+						id={`${fid}-scheduled`}
 						type="datetime-local"
 						value={scheduledAt}
 						onChange={(e) => setScheduledAt(e.target.value)}
-						className={INPUT}
+						aria-invalid={!!errors.scheduled_at}
+						aria-describedby={describedBy(`${fid}-scheduled-msg`, errors.scheduled_at)}
+						className={`${INPUT} ${errors.scheduled_at ? FIELD_INVALID : ""}`}
 						disabled={isPending}
 					/>
 					<p className="mt-1 text-xs text-text-muted">
@@ -163,7 +181,7 @@ export default function EnrollModal({ isModalOpen, onClose, isPending, onSubmit 
 			</div>
 
 			<div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-base flex-shrink-0">
-				{submitError ? <p className="text-xs text-error-text">{submitError}</p> : <span />}
+				<FormFooterError message={submitError} />
 				<div className="flex items-center gap-2">
 					<button
 						onClick={onClose}

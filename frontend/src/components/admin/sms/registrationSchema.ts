@@ -38,15 +38,15 @@ export function isNanpPhone(raw: string): boolean {
 }
 
 const required = (max = 255) =>
-	z.string().trim().min(1, "Required").max(max, `At most ${max} characters`);
-const optional = (max = 255) => z.string().trim().max(max, `At most ${max} characters`);
-const phone = z.string().trim().refine(isNanpPhone, "Enter a 10-digit US or Canadian phone number");
+	z.string().trim().min(1, "Required").max(max, `Max ${max} characters`);
+const optional = (max = 255) => z.string().trim().max(max, `Max ${max} characters`);
+const phone = z.string().trim().refine(isNanpPhone, "10-digit US/CA number");
 const url = z
 	.string()
 	.trim()
 	.max(500)
-	.regex(/^https?:\/\/[^\s.]+\.[^\s]+$/i, "Enter a full web address (https://…)");
-const email = z.string().trim().email("Enter an email address");
+	.regex(/^https?:\/\/[^\s.]+\.[^\s]+$/i, "Full address, https://…");
+const email = z.string().trim().min(1, "Required").email("Invalid email");
 
 export const smsRegistrationSchema = z
 	.object({
@@ -57,7 +57,7 @@ export const smsRegistrationSchema = z
 			.trim()
 			.refine(
 				(v) => v === "" || /^\d{2}-?\d{7}$/.test(v),
-				"Enter the 9-digit EIN (12-3456789)"
+				"9 digits, e.g. 12-3456789"
 			),
 		entity_type: z.enum(SMS_ENTITY_TYPES, "Choose a business type"),
 		vertical: z
@@ -91,8 +91,8 @@ export const smsRegistrationSchema = z
 						path: ["postal_code"],
 						message:
 							a.iso_country === "US"
-								? "Enter a 5-digit ZIP code"
-								: "Enter a postal code like A1A 1A1",
+								? "5-digit ZIP"
+								: "Format A1A 1A1",
 					});
 			}),
 		website: url,
@@ -107,21 +107,21 @@ export const smsRegistrationSchema = z
 			.trim()
 			.refine(
 				(v) => v === "" || isNanpPhone(v),
-				"Enter a 10-digit mobile number"
+				"10-digit mobile number"
 			),
 		privacy_url: url,
 		terms_url: url,
 		area_code: z
 			.string()
 			.trim()
-			.regex(/^[2-9]\d{2}$/, "Enter a 3-digit area code"),
+			.regex(/^[2-9]\d{2}$/, "3-digit area code"),
 	})
 	.superRefine((f, ctx) => {
 		if (!f.ein && !f.sole_prop_mobile)
 			ctx.addIssue({
 				code: "custom",
 				path: ["ein"],
-				message: "Enter your EIN, or a mobile number to register as a sole proprietor",
+				message: "EIN or owner's mobile needed",
 			});
 	});
 

@@ -16,6 +16,7 @@ interface DropdownProps {
 	name?: string;
 	"aria-label"?: string;
 	"aria-describedby"?: string;
+	title?: string;
 }
 
 const Dropdown = ({
@@ -33,6 +34,7 @@ const Dropdown = ({
 	name,
 	"aria-label": ariaLabel,
 	"aria-describedby": ariaDescribedby,
+	title,
 }: DropdownProps) => {
 	const handleOnChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
 		const newValue = e.target.value;
@@ -56,7 +58,6 @@ const Dropdown = ({
 		"pr-8",
 		"rounded",
 		disabled && "cursor-not-allowed opacity-60",
-		error && "text-error-text",
 		"[&>option]:text-text-primary",
 		"[&>option]:bg-base",
 		className,
@@ -110,6 +111,7 @@ const Dropdown = ({
 				aria-label={ariaLabel}
 				aria-describedby={ariaDescribedby}
 				aria-invalid={error}
+				title={title}
 			>
 				{needsPlaceholder && (
 					<option value="" disabled hidden>

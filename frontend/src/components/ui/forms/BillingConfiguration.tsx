@@ -1,4 +1,7 @@
+import { useId } from "react";
 import type { ZodError } from "zod";
+import { FieldError, FIELD_INVALID, describedBy } from "./FormField";
+import { zodFieldErrors } from "./formErrors";
 import { DollarSign, FileText, Ban, AlertTriangle } from "lucide-react";
 import {
 	WeekdayValues,
@@ -107,10 +110,29 @@ function getTriggerDescription(trigger: InvoiceTrigger, basis: BillingBasis): st
 // SECTION COMPONENTS
 // ============================================================================
 
-const SectionLabel = ({ children }: { children: React.ReactNode }) => (
-	<p className="text-[10px] font-semibold text-text-tertiary uppercase tracking-wider mb-1.5">
-		{children}
-	</p>
+const LabelRow = ({
+	className,
+	labelClassName,
+	error,
+	messageId,
+	children,
+}: {
+	className: string;
+	labelClassName: string;
+	error?: string;
+	messageId?: string;
+	children: React.ReactNode;
+}) => (
+	<div className={`flex items-start justify-between gap-3 min-w-0 ${className}`}>
+		<p className={`shrink-0 text-[10px] text-text-tertiary uppercase tracking-wider ${labelClassName}`}>
+			{children}
+		</p>
+		<FieldError id={messageId}>{error}</FieldError>
+	</div>
+);
+
+const SectionLabel = (props: { error?: string; messageId?: string; children: React.ReactNode }) => (
+	<LabelRow className="mb-1.5" labelClassName="font-semibold" {...props} />
 );
 
 const RadioCard = ({
@@ -192,10 +214,8 @@ const RadioRow = ({
 
 const Divider = () => <div className="border-t border-border/60" />;
 
-const SubLabel = ({ children }: { children: React.ReactNode }) => (
-	<p className="text-[10px] font-medium text-text-tertiary uppercase tracking-wider mb-1">
-		{children}
-	</p>
+const SubLabel = (props: { error?: string; messageId?: string; children: React.ReactNode }) => (
+	<LabelRow className="mb-1" labelClassName="font-medium" {...props} />
 );
 
 const ChipButton = ({
@@ -248,24 +268,11 @@ export const BillingConfiguration = ({
 	const showBillingDetails = billingBasis !== "none";
 	const isCustomPaymentTerms = !PRESET_DAYS.includes(paymentTermsDays);
 
-	const getFieldErrors = (path: string) => {
-		if (!errors) return [];
-		return errors.issues.filter((e) => e.path[0] === path || e.path[1] === path);
-	};
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		const errs = getFieldErrors(path);
-		if (errs.length === 0) return null;
-		return (
-			<div className="mt-1">
-				{errs.map((e, i) => (
-					<p key={i} className="text-error-text text-xs">
-						{e.message}
-					</p>
-				))}
-			</div>
-		);
-	};
+	const fe = zodFieldErrors(errors);
+	const fid = useId();
+	// Callers validate either the bare billing fields or the nested invoice_schedule.
+	const err = (key: string) => fe[`invoice_schedule.${key}`] ?? fe[key];
+	const msgId = (key: string) => `${fid}-${key}-msg`;
 
 	return (
 		<div className="space-y-2">
@@ -306,6 +313,11 @@ export const BillingConfiguration = ({
 								<div className="flex items-center gap-1 mb-2">
 									<DollarSign size={13} className="text-primary-text flex-shrink-0" />
 									<p className="text-xs font-semibold leading-tight text-primary">Fixed Amount</p>
+									<span className="ml-auto flex min-w-0">
+										<FieldError id={msgId("fixed_amount")}>
+											{err("fixed_amount")}
+										</FieldError>
+									</span>
 								</div>
 								<div className="relative">
 									<span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary text-xs">
@@ -319,10 +331,12 @@ export const BillingConfiguration = ({
 										onChange={(e) => onChange({ fixedAmount: e.target.value })}
 										disabled={isLoading}
 										placeholder="0.00"
-										className="w-full pl-5 pr-3 py-1.5 bg-canvas border border-border-strong rounded text-primary text-xs focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums"
+										aria-label="Fixed amount"
+										aria-invalid={!!err("fixed_amount")}
+										aria-describedby={describedBy(msgId("fixed_amount"), err("fixed_amount"))}
+										className={`w-full pl-5 pr-3 py-1.5 bg-canvas border border-border-strong rounded text-primary text-xs focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums ${err("fixed_amount") ? FIELD_INVALID : ""}`}
 									/>
 								</div>
-								<ErrorDisplay path="fixed_amount" />
 							</>
 						) : (
 							<>
@@ -351,7 +365,7 @@ export const BillingConfiguration = ({
 				<>
 					{/* SECTION 2: INVOICE TRIGGER */}
 					<div className="p-2.5 bg-surface rounded-lg border border-border">
-						<SectionLabel>When should invoices be created?</SectionLabel>
+						<SectionLabel error={err("invoice_timing")}>When should invoices be created?</SectionLabel>
 						<div className="space-y-2">
 							<RadioRow
 								selected={invoiceTrigger === "on_completion"}
@@ -399,7 +413,9 @@ export const BillingConfiguration = ({
 
 									{(scheduleFrequency === "monthly" || scheduleFrequency === "quarterly") && (
 										<div>
-											<SubLabel>Day of Month</SubLabel>
+											<SubLabel error={err("day_of_month")} messageId={msgId("day_of_month")}>
+								Day of Month
+							</SubLabel>
 										<div className="flex items-center gap-1">
 											<button
 												type="button"
@@ -420,7 +436,10 @@ export const BillingConfiguration = ({
 														if (!isNaN(v)) onChange({ dayOfMonth: Math.min(28, Math.max(1, v)) });
 													}}
 													disabled={isLoading}
-													className="w-11 py-1 bg-base border border-border rounded text-primary text-xs text-center focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums"
+													aria-label="Day of month"
+													aria-invalid={!!err("day_of_month")}
+													aria-describedby={describedBy(msgId("day_of_month"), err("day_of_month"))}
+													className={`w-11 py-1 bg-base border border-border rounded text-primary text-xs text-center focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums ${err("day_of_month") ? FIELD_INVALID : ""}`}
 												/>
 											</div>
 											<button
@@ -432,13 +451,12 @@ export const BillingConfiguration = ({
 												+
 											</button>
 										</div>
-										<ErrorDisplay path="day_of_month" />
 										</div>
 									)}
 
 									{(scheduleFrequency === "weekly" || scheduleFrequency === "biweekly") && (
 										<div>
-											<SubLabel>Day of Week</SubLabel>
+											<SubLabel error={err("day_of_week")}>Day of Week</SubLabel>
 											<div className="flex gap-1 flex-wrap">
 												{WeekdayValues.map((d) => (
 													<ChipButton
@@ -451,7 +469,6 @@ export const BillingConfiguration = ({
 													</ChipButton>
 												))}
 											</div>
-											<ErrorDisplay path="day_of_week" />
 										</div>
 									)}
 
@@ -483,12 +500,13 @@ export const BillingConfiguration = ({
 								description={getTriggerDescription("manual", billingBasis)}
 							/>
 						</div>
-						<ErrorDisplay path="invoice_timing" />
 					</div>
 
 					{/* SECTION 3: PAYMENT TERMS */}
 					<div className="p-2.5 bg-surface rounded-lg border border-border">
-						<SectionLabel>Payment due</SectionLabel>
+						<SectionLabel error={err("payment_terms_days")} messageId={msgId("payment_terms_days")}>
+							Payment due
+						</SectionLabel>
 						<div className="flex flex-wrap gap-1 items-center">
 							{PAYMENT_PRESETS.map(({ label, days }) => (
 								<ChipButton
@@ -519,20 +537,21 @@ export const BillingConfiguration = ({
 											onChange({ paymentTermsDays: Math.max(1, Number(e.target.value)) })
 										}
 										disabled={isLoading}
-										className="w-14 px-1.5 py-1 bg-base border border-border-strong rounded text-primary text-xs text-center focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums"
+										aria-label="Payment terms days"
+										aria-invalid={!!err("payment_terms_days")}
+										aria-describedby={describedBy(msgId("payment_terms_days"), err("payment_terms_days"))}
+										className={`w-14 px-1.5 py-1 bg-base border border-border-strong rounded text-primary text-xs text-center focus:outline-none focus:border-primary disabled:opacity-50 tabular-nums ${err("payment_terms_days") ? FIELD_INVALID : ""}`}
 									/>
 									<span className="text-[11px] text-text-tertiary">days</span>
 								</div>
 							)}
 						</div>
-						<ErrorDisplay path="payment_terms_days" />
 					</div>
 
 					{/* SECTION 4: DEFAULT MEMO */}
 					<div className="p-2.5 bg-surface rounded-lg border border-border">
 						<SectionLabel>
-							Default memo{" "}
-							<span className="normal-case text-text-muted font-normal">(optional)</span>
+							Default memo
 						</SectionLabel>
 						<input
 							type="text"

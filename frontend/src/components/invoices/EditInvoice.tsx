@@ -9,8 +9,11 @@ import { useUpdateInvoiceMutation } from "../../hooks/useInvoices";
 import DatePicker from "../ui/DatePicker";
 import Dropdown from "../ui/Dropdown";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
 import { errorMessage } from "../../util/util";
+import { NO_FIELD_ERRORS, type FieldErrors } from "../ui/forms/formErrors";
+import { lineItemErrors } from "../ui/forms/lineItemErrors";
+import { INPUT, LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
 import { rateToPercentInput } from "../../lib/formatTax";
 import LineItemsSection from "../ui/forms/LineItemsSection";
 import { useAutoTaxMode } from "../../hooks/useAutoTaxMode";
@@ -53,9 +56,7 @@ const PAYMENT_TERM_OPTIONS = [
 	{ label: "Net 90", value: "90" },
 ];
 
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
+const VALIDATED_STEPS = [2] as const satisfies readonly Step[];
 
 interface EditInvoiceProps {
 	isModalOpen: boolean;
@@ -117,7 +118,7 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 		setLineItemTaxGroup,
 		setAllLineItemsTaxGroup,
 		resetLineItems,
-	} = useLineItems({ minItems: 0, mode: "edit" });
+	} = useLineItems({ minItems: 1, mode: "edit" });
 
 	const { data: inventoryItems = [] } = useAllInventoryQuery();
 	const lineItemsForCalc = useLineItemsForCalc(activeLineItems, clientTaxGroupId);
@@ -286,42 +287,33 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 	}, [invoice.jobs, invoice.visits]);
 
 	// ── Validation ────────────────────────────────────────────────────────
-	const validateStep1 = useCallback((): boolean => true, []);
-
-	const validateStep2 = useCallback((): boolean => {
-		const meaningful = activeLineItems.filter(
-			(item) => item.name.trim() !== "" || item.unit_price > 0
-		);
-		if (meaningful.length === 0) return true;
-		return meaningful.every(
-			(item) =>
-				item.name.trim() &&
-				Number(item.quantity) > 0 &&
-				Number(item.unit_price) >= 0
-		);
-	}, [activeLineItems]);
-
-	const validateStep = useCallback(
-		(step: Step): boolean => {
-			if (step === 1) return validateStep1();
-			if (step === 2) return validateStep2();
-			return true;
-		},
-		[validateStep1, validateStep2]
+	// Step 1 has nothing required on an existing invoice.
+	const step2Errors = useMemo(() => lineItemErrors(activeLineItems, { requireOne: true }), [activeLineItems]);
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors => (step === 2 ? step2Errors : NO_FIELD_ERRORS),
+		[step2Errors]
 	);
 
-	const canGoNext = validateStep(currentStep);
-
-	const canGoToStep = useCallback(
-		(targetStep: Step): boolean => {
-			if (targetStep <= currentStep) return true;
-			for (let step = 1; step < targetStep; step++) {
-				if (!validateStep(step as Step)) return false;
-			}
-			return true;
-		},
-		[currentStep, validateStep]
-	);
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext,
+		goToStep,
+		freeJumps: true,
+	});
+	// Declared after the hook it needs; clears revealed errors whenever the dialog opens or closes.
+	useEffect(() => {
+		resetValidation();
+	}, [isModalOpen, resetValidation]);
 
 	// ── Submit ────────────────────────────────────────────────────────────
 	const invokeUpdate = async () => {
@@ -370,6 +362,7 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 		};
 
 		setIsLoading(true);
+		setSubmitError(null);
 		try {
 			await updateInvoice({ id: invoice.id, updates });
 			setSubmitError(null);
@@ -533,7 +526,7 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 												.value
 										)
 									}
-									className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors pr-10 min-w-0"
+									className={`${TEXTAREA} h-14 lg:h-20 pr-10`}
 									disabled={isLoading}
 								/>
 								<UndoButton
@@ -720,6 +713,7 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 				return (
 					<div className="min-w-0 flex flex-col -mt-3 sm:-mt-4">
 						<LineItemsSection
+							errors={shownErrors}
 							inventoryItems={inventoryItems}
 							onLinkInventory={setLineItemInventoryItem}
 							lineItems={activeLineItems}
@@ -729,8 +723,8 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 							onUpdate={updateLineItem}
 							onUpdateSource={updateLineItemSource}
 							subtotal={subtotal}
-							required={false}
-							minItems={0}
+							required
+							minItems={1}
 							dirtyFields={dirtyLineItemFields}
 							onUndo={undoLineItemField}
 							onClear={clearLineItemField}
@@ -898,7 +892,7 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 		isTaxDirty,
 		isDiscountDirty,
 		undoTax,
-		undoDiscount,
+		undoDiscount, shownErrors,
 	]);
 
 	return (
@@ -912,17 +906,16 @@ const EditInvoice = ({ isModalOpen, setIsModalOpen, invoice }: EditInvoiceProps)
 			onClose={() => setIsModalOpen(false)}
 			canGoToStep={canGoToStep}
 			onStepClick={goToStep}
-			onNext={goNext}
+			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeUpdate}
-			canGoNext={canGoNext}
+			onSubmit={guardSubmit(invokeUpdate)}
 			submitLabel="Save Changes"
+			footerError={submitError}
 			isEditMode={true}
 		>
-			<>
-				<FormErrorBanner message={submitError} className="mb-2" />
+			<div ref={stepBodyRef} className="contents">
 				{stepContent}
-			</>
+			</div>
 		</FormWizardContainer>
 	);
 };

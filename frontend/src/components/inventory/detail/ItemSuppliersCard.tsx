@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Star, Plus, Trash2, X, Check } from "lucide-react";
 import Card from "../../ui/Card";
 import SupplierPicker from "../SupplierPicker";
@@ -10,7 +10,8 @@ import {
 	usePreferSupplierItem,
 	useDeleteSupplierItem,
 } from "../../../hooks/useSupplierItems";
-import { formatCurrency, formatDate } from "../../../util/util";
+import { errorMessage, formatCurrency, formatDate } from "../../../util/util";
+import { FieldError } from "../../ui/forms/FormField";
 import { effectivePrice, type SupplierItem } from "../../../types/supplierItems";
 import type { SupplierCapture } from "../../../types/suppliers";
 
@@ -48,7 +49,11 @@ export default function ItemSuppliersCard({
 	const [supplier, setSupplier] = useState<SupplierCapture>({});
 	const [vendorSku, setVendorSku] = useState("");
 	const [price, setPrice] = useState("");
-	const [error, setError] = useState<string | null>(null);
+	// `field` says which control to mark invalid; "save" is a server refusal.
+	const [error, setError] = useState<{ field: "supplier" | "price" | "save"; message: string } | null>(
+		null,
+	);
+	const errorId = useId();
 	const [expanded, setExpanded] = useState(false);
 	// Only one row can be armed at a time — arming a different row's trash
 	// button disarms whichever was armed before it.
@@ -78,18 +83,18 @@ export default function ItemSuppliersCard({
 		// never-before-seen name has to become a supplier first (via the Suppliers
 		// page, or by being named on any receipt) before it can carry a price.
 		if (!supplier.supplier_id) {
-			setError(
-				supplier.supplier_name
-					? "Create this supplier first — a price list entry needs an existing vendor."
-					: "Pick a supplier.",
-			);
+			setError({
+				field: "supplier",
+				message: supplier.supplier_name ? "Create this supplier first" : "Pick a supplier",
+			});
 			return;
 		}
 		const parsedPrice = price.trim() === "" ? null : Number(price);
 		if (parsedPrice != null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
-			setError("Contract price must be 0 or more, or left blank.");
+			setError({ field: "price", message: "Price: 0 or more, or blank" });
 			return;
 		}
+		setError(null);
 		try {
 			await upsert.mutateAsync({
 				supplier_id: supplier.supplier_id,
@@ -100,7 +105,7 @@ export default function ItemSuppliersCard({
 			toast.success("Supplier price saved");
 			resetForm();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to save supplier price");
+			setError({ field: "save", message: errorMessage(e, "Failed to save supplier price") });
 		}
 	};
 
@@ -109,7 +114,7 @@ export default function ItemSuppliersCard({
 			await prefer.mutateAsync(row.id);
 			toast.success(`${row.supplier.name} is now the preferred supplier`);
 		} catch (e) {
-			toast.error(e instanceof Error ? e.message : "Failed to set preferred supplier");
+			toast.error(errorMessage(e, "Failed to set preferred supplier"));
 		}
 	};
 
@@ -118,7 +123,7 @@ export default function ItemSuppliersCard({
 			await remove.mutateAsync(row.id);
 			toast.success(`Removed ${row.supplier.name}`);
 		} catch (e) {
-			toast.error(e instanceof Error ? e.message : "Failed to remove supplier");
+			toast.error(errorMessage(e, "Failed to remove supplier"));
 		}
 	};
 
@@ -215,9 +220,11 @@ export default function ItemSuppliersCard({
 											/>
 										</div>
 									</div>
-									{error && (
-										<p className="mt-1 text-[11px] text-error-text">{error}</p>
-									)}
+									{/* Reserved while composing: a message appearing here
+									    must not grow the tile and reflow the grid. */}
+									<div role="alert" className="mt-1 flex h-4 min-w-0">
+										<FieldError id={errorId}>{error?.message}</FieldError>
+									</div>
 								</div>
 
 								<div className="flex shrink-0 flex-col justify-center border-l border-border-subtle/70 px-2.5 py-2 text-right">
@@ -226,11 +233,18 @@ export default function ItemSuppliersCard({
 										min={0}
 										step="0.01"
 										value={price}
-										onChange={(e) => setPrice(e.target.value)}
+										onChange={(e) => {
+											setPrice(e.target.value);
+											if (error?.field === "price") setError(null);
+										}}
 										onKeyDown={handleComposerKeyDown}
 										placeholder="—"
 										aria-label="Contract price"
-										className="w-20 bg-transparent text-right text-sm font-semibold tabular-nums text-text-primary placeholder:text-text-faint placeholder:font-normal focus:outline-none"
+										aria-invalid={error?.field === "price"}
+										aria-describedby={error?.field === "price" ? errorId : undefined}
+										className={`w-20 bg-transparent text-right text-sm font-semibold tabular-nums placeholder:text-text-faint placeholder:font-normal focus:outline-none ${
+											error?.field === "price" ? "text-error-text" : "text-text-primary"
+										}`}
 									/>
 									<div className="text-[10px] uppercase tracking-wider text-text-muted">
 										Contract

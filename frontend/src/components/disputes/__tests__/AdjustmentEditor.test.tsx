@@ -174,6 +174,29 @@ describe("AdjustmentEditor", () => {
 		);
 
 		expect(screen.getByText("Add a description")).toBeInTheDocument();
+		// The message takes the provenance slot and is tied to the blamed input.
+		expect(screen.queryByText(/credits Compressor replacement/i)).not.toBeInTheDocument();
+		const name = screen.getByRole("textbox", { name: "Line 1 description" });
+		expect(name).toHaveAttribute("aria-invalid", "true");
+		expect(name).toHaveAccessibleDescription("Add a description");
+		expect(screen.getByRole("spinbutton", { name: "Line 1 quantity" })).not.toHaveAttribute(
+			"aria-invalid"
+		);
+	});
+
+	it("does not flag the untouched starter row", () => {
+		render(
+			<AdjustmentEditor
+				lineItems={lines}
+				drafts={[blankAdjustmentLine()]}
+				onChange={vi.fn()}
+			/>
+		);
+
+		expect(screen.queryByText("Add a description")).not.toBeInTheDocument();
+		expect(
+			screen.getByRole("textbox", { name: "Line 1 description" })
+		).not.toHaveAttribute("aria-invalid");
 	});
 
 	it("adds a blank manual row", () => {

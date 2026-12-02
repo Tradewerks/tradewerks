@@ -570,11 +570,12 @@
         "runningTotal": "Running Total"
     },
     "reminder": {
-        "needCategory": "Pick a category before saving.",
-        "needTitle": "Give the reminder a title.",
-        "needInterval": "Set an interval in miles, or a time interval.",
-        "needDue": "Set a due date or mileage.",
-        "checkForm": "Check the form for errors.",
+        "needCategory": "Pick a category",
+        "needTitle": "Required",
+        "needInterval": "Set miles or a time",
+        "needDue": "Set a date or miles",
+        "minOne": "Must be 1 or more",
+        "checkForm": "Check this value",
         "added": "Reminder added.",
         "createFailed": "Failed to create reminder.",
         "category": "Category",

@@ -1,8 +1,11 @@
-﻿import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { isAxiosError } from "axios";
+﻿import { useState, useEffect, useMemo, useCallback, useRef, useId } from "react";
 import { Upload, X, Trash2, Lock, Loader2, Barcode as BarcodeIcon } from "lucide-react";
 import { BarcodeScanner } from "./BarcodeScanner";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
+import { FieldLabel, describedBy } from "../ui/forms/FormField";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { focusFirstInvalid } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 import { TemplateSearch, type TemplateSearchResult } from "../ui/forms/TemplateSearch";
 import { useStepWizard } from "../../hooks/forms/useStepWizard";
 import {
@@ -55,6 +58,7 @@ import {
 	type UnitCode,
 } from "../../lib/units";
 import { isStorableStockQty } from "./stockQtyPrecision";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
 
 const MAX_FILE_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB) || 15;
 const MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024;
@@ -79,13 +83,10 @@ const BASE_STEPS: { id: Step; label: string }[] = [
 	{ id: 3, label: "Images & Review" },
 ];
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
 // Same box, red border. Applied only once a step's errors have been revealed —
 // a form that opens pre-painted in red is noise, not guidance.
 const INPUT_INVALID =
 	"border border-error px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-error focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
 // Step 2 groups its fields into bordered panels, each led by a toggle row or a title in this style.
 const PANEL = "border border-border rounded-lg p-3 space-y-3 min-w-0";
 const PANEL_TITLE = "text-sm font-medium text-text-primary";
@@ -103,10 +104,10 @@ const LIMITS = {
 } as const;
 
 /** Length check against a cap, measured on the trimmed value the form submits. */
-function tooLong(label: string, value: string, max: number): string | undefined {
+function tooLong(value: string, max: number): string | undefined {
 	const length = value.trim().length;
 	if (length <= max) return undefined;
-	return `${label} must be ${max} characters or fewer — currently ${length}.`;
+	return `Max ${max} characters (${length})`;
 }
 
 /** Per-step validation result: field key → message. Empty object = step passes. */
@@ -139,55 +140,18 @@ function ReviewRow({
 	);
 }
 
-/** Message under a field, shown only for revealed steps. */
-function FieldMessage({ children }: { children?: string }) {
-	if (!children) return null;
-	return <p className="mt-1 text-[11px] text-error-text">{children}</p>;
-}
-
 /**
- * Says why the wizard didn't move, once the user has tried to leave the step.
- * `listMessages` is for the capture step, whose errors have no field slot of
- * their own; other steps just point at the marked fields instead of repeating
- * messages already shown beside each input.
+ * The capture step's errors (serial count, duplicates, batch) belong to no
+ * single input, so they share one line whose height is always reserved —
+ * revealing them never moves the capture fields.
  */
-function StepErrorSummary({
-	errors,
-	listMessages = false,
-}: {
-	errors: FieldErrors;
-	listMessages?: boolean;
-}) {
-	const messages = Object.values(errors);
-	if (messages.length === 0) return null;
+function CaptureErrorLine({ errors }: { errors: FieldErrors }) {
+	const text = Object.values(errors).join(" · ");
 	return (
-		<div className="rounded-lg border border-error-border bg-error-bg px-3 py-2">
-			{listMessages ? (
-				<ul className="space-y-0.5 pl-4 list-disc">
-					{messages.map((m) => (
-						<li key={m} className="text-xs text-error-text">
-							{m}
-						</li>
-					))}
-				</ul>
-			) : (
-				<p className="text-xs text-error-text">
-					Fix the {messages.length === 1 ? "field" : `${messages.length} fields`}{" "}
-					marked below before continuing.
-				</p>
-			)}
-		</div>
+		<p role="alert" title={text || undefined} className="h-4 truncate text-xs leading-4 text-error-text">
+			{text}
+		</p>
 	);
-}
-
-// Unwraps the common axios-error-message shape used across this form's
-// submit/catch sites, falling back to a plain Error message and finally to
-// the caller-supplied default.
-function getApiErrorMessage(e: unknown, fallback: string): string {
-	if (isAxiosError(e)) {
-		return e.response?.data?.error?.message || fallback;
-	}
-	return e instanceof Error ? e.message : fallback;
 }
 
 /**
@@ -606,39 +570,38 @@ export default function CreateInventoryItem({
 	const step1Errors = useMemo<FieldErrors>(() => {
 		const e: FieldErrors = {};
 		// Required first, then the server's length cap — every text field on this step has one.
-		if (!name.trim()) e.name = "Name is required.";
+		if (!name.trim()) e.name = "Required";
 		else {
-			const msg = tooLong("Name", name, LIMITS.name);
+			const msg = tooLong(name, LIMITS.name);
 			if (msg) e.name = msg;
 		}
-		const skuMsg = tooLong("SKU", sku, LIMITS.sku);
+		const skuMsg = tooLong(sku, LIMITS.sku);
 		if (skuMsg) e.sku = skuMsg;
-		const categoryMsg = tooLong("Category", category, LIMITS.category);
+		const categoryMsg = tooLong(category, LIMITS.category);
 		if (categoryMsg) e.category = categoryMsg;
-		const barcodeMsg = tooLong("Barcode", barcode, LIMITS.barcode);
+		const barcodeMsg = tooLong(barcode, LIMITS.barcode);
 		if (barcodeMsg) e.barcode = barcodeMsg;
-		const descriptionMsg = tooLong("Description", description, LIMITS.description);
+		const descriptionMsg = tooLong(description, LIMITS.description);
 		if (descriptionMsg) e.description = descriptionMsg;
 		return e;
 	}, [name, sku, category, barcode, description]);
 
 	const step2Errors = useMemo<FieldErrors>(() => {
 		const e: FieldErrors = {};
-		const locationMsg = tooLong("Location", location, LIMITS.location);
+		const locationMsg = tooLong(location, LIMITS.location);
 		if (locationMsg) e.location = locationMsg;
 		// numeric(10,2) allows fractional, except a serialized item — a serial is
 		// one indivisible unit and the capture step requires enteredSerials.length === quantity.
 		if (!quantityReadOnly) {
 			if (isSerialized) {
 				if (!Number.isInteger(quantity) || quantity < 0)
-					e.quantity = "Quantity must be a whole number of 0 or more.";
+					e.quantity = "Whole number, 0 or more";
 			} else if (quantity < 0 || !isStorableStockQty(quantity)) {
-				e.quantity = "Quantity must be 0 or more, to two decimal places.";
+				e.quantity = "0 or more, max 2 decimals";
 			}
 		}
-		if (unitPrice.trim() && !(Number(unitPrice) >= 0))
-			e.unitPrice = "Unit price must be a number of 0 or more.";
-		if (cost.trim() && !(Number(cost) >= 0)) e.cost = "Cost must be a number of 0 or more.";
+		if (unitPrice.trim() && !(Number(unitPrice) >= 0)) e.unitPrice = "Must be 0 or more";
+		if (cost.trim() && !(Number(cost) >= 0)) e.cost = "Must be 0 or more";
 		if (lowStockEnabled) {
 			const threshold = lowStockThreshold.trim();
 			// Blank still means 0 (buildPayload's long-standing behavior); only a
@@ -646,16 +609,15 @@ export default function CreateInventoryItem({
 			if (threshold) {
 				const n = Number(threshold);
 				if (!(n >= 0) || !isStorableStockQty(n))
-					e.lowStockThreshold =
-						"Low-stock threshold must be 0 or more, to two decimal places.";
+					e.lowStockThreshold = "0 or more, max 2 decimals";
 			}
 			// Gated on lowStockEnabled as well as alertEmailsEnabled: the email
 			// row is only rendered inside the low-stock block, and a blocking
 			// error on a field nobody can see is a dead end.
 			if (alertEmailsEnabled) {
 				const email = alertEmail.trim();
-				if (!email) e.alertEmail = "Alert email is required while email alerts are on.";
-				else if (!EMAIL_RE.test(email)) e.alertEmail = "Enter a valid email address.";
+				if (!email) e.alertEmail = "Required";
+				else if (!EMAIL_RE.test(email)) e.alertEmail = "Invalid email";
 			}
 		}
 		return e;
@@ -729,6 +691,11 @@ export default function CreateInventoryItem({
 	// What the CURRENT step renders. Every other step's errors are gating input,
 	// not display.
 	const shownErrors = revealedSteps.has(currentStep) ? errorsForStep(currentStep) : NO_ERRORS;
+	// Scopes focusFirstInvalid to this wizard's step body, not the page behind the drawer.
+	const stepBodyRef = useRef<HTMLDivElement>(null);
+	const fid = useId();
+	const msgId = (field: string) => `${fid}-${field}-msg`;
+	const fieldId = (field: string) => `${fid}-${field}`;
 
 	// First step that fails, in wizard order — the step Submit sends the user
 	// back to, and the reason a later step can't be reached.
@@ -743,6 +710,7 @@ export default function CreateInventoryItem({
 	const handleNext = useCallback(() => {
 		if (!isStepValid(currentStep)) {
 			revealStep(currentStep);
+			focusFirstInvalid(stepBodyRef.current);
 			return;
 		}
 		goNext();
@@ -776,6 +744,7 @@ export default function CreateInventoryItem({
 			revealStep(blocking);
 			setSubmitError(null);
 			if (blocking !== currentStep) goToStep(blocking);
+			focusFirstInvalid(stepBodyRef.current);
 		},
 		[firstInvalidStep, revealStep, currentStep, goToStep],
 	);
@@ -923,7 +892,7 @@ export default function CreateInventoryItem({
 						});
 						toast.success("Tracking updated");
 					} catch (trackingErr) {
-						toast.error(getApiErrorMessage(trackingErr, "Failed to update tracking"));
+						toast.error(errorMessage(trackingErr, "Failed to update tracking"));
 						throw trackingErr;
 					}
 				}
@@ -945,7 +914,7 @@ export default function CreateInventoryItem({
 					// The server saw stock this form didn't (e.g. the eligibility
 					// read hadn't landed): surface the checkbox so the user can
 					// confirm and resubmit, instead of a dead end.
-					if (unitChanged && /acknowledge_unit_change/.test(getApiErrorMessage(updateErr, ""))) {
+					if (unitChanged && /acknowledge_unit_change/.test(errorMessage(updateErr, ""))) {
 						setAckRequiredByServer(true);
 					}
 					throw updateErr;
@@ -993,7 +962,7 @@ export default function CreateInventoryItem({
 			onClose();
 		} catch (e) {
 			console.error("Failed to save inventory item:", e);
-			setSubmitError(getApiErrorMessage(e, "Failed to save inventory item"));
+			setSubmitError(errorMessage(e, "Failed to save inventory item"));
 		} finally {
 			setIsLoading(false);
 		}
@@ -1088,7 +1057,7 @@ export default function CreateInventoryItem({
 			// later. Surface the error and stay open so the user can retry.
 			console.error("Failed to save tracked item:", e);
 			setSubmitError(
-				getApiErrorMessage(
+				errorMessage(
 					e,
 					"Failed to save item. If it was created, you can receive stock for it later.",
 				),
@@ -1097,6 +1066,20 @@ export default function CreateInventoryItem({
 			setIsLoading(false);
 		}
 	};
+
+	// Duplicate notices ride in the label row's message slot; an error replaces them while shown.
+	const nameHint =
+		exactNameDupes.length > 0 || similarNameDupes.length > 0 ? (
+			<NameDuplicateHint
+				key={foldItemName(name)}
+				exact={exactNameDupes}
+				similar={similarNameDupes}
+			/>
+		) : undefined;
+	const skuHint = skuDupe ? <CodeTakenNotice label="SKU" match={skuDupe} /> : undefined;
+	const barcodeHint = barcodeDupe ? (
+		<CodeTakenNotice label="Code" match={barcodeDupe} />
+	) : undefined;
 
 	const stepContent = (() => {
 		// QuickBooks item import — full-height searchable card list (same UX as
@@ -1121,11 +1104,7 @@ export default function CreateInventoryItem({
 		// instead of duplicating this JSX.
 		const renderImagesReview = () => (
 			<div className="space-y-4 min-w-0">
-				{submitError && (
-					<div className="p-3 bg-error-bg border border-error-border rounded-lg">
-						<p className="text-sm text-error-text">{submitError}</p>
-					</div>
-				)}
+				<FormErrorBanner message={submitError} />
 				{/* Repeated here: step 1's hint is long out of sight by the time Save is clicked. */}
 				<NameDuplicateNotice exact={exactNameDupes} similar={[]} />
 				{/* Image Upload */}
@@ -1331,8 +1310,6 @@ export default function CreateInventoryItem({
 			case 1:
 				return (
 					<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
-						<StepErrorSummary errors={shownErrors} />
-
 						{/* Imported-from-QuickBooks chip */}
 						{selectedQBId && (
 							<div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-sm">
@@ -1353,16 +1330,20 @@ export default function CreateInventoryItem({
 						)}
 
 						<div className="min-w-0">
-							{/* Hint shares the label row so it never shifts the field below. */}
-							<div className="flex items-start justify-between gap-3 min-w-0">
-								<label className={`${LABEL} shrink-0`}>Name *</label>
-								<NameDuplicateHint
-									key={foldItemName(name)}
-									exact={exactNameDupes}
-									similar={similarNameDupes}
-								/>
-							</div>
+							{/* Hint and error share the label row so neither shifts the field below. */}
+							<FieldLabel
+								htmlFor={fieldId("name")}
+								messageId={msgId("name")}
+								error={shownErrors.name}
+								hint={nameHint}
+								hintTone={exactNameDupes.length > 0 ? "warning" : "neutral"}
+								required
+								className={LABEL}
+							>
+								Name
+							</FieldLabel>
 							<input
+								id={fieldId("name")}
 								type="text"
 								placeholder="e.g. Capacitor 45/5 MFD 440V"
 								aria-label="Name"
@@ -1372,18 +1353,26 @@ export default function CreateInventoryItem({
 								}
 								className={shownErrors.name ? INPUT_INVALID : INPUT}
 								aria-invalid={!!shownErrors.name}
+								aria-describedby={describedBy(msgId("name"), shownErrors.name, nameHint)}
 								disabled={isLoading}
 							/>
-							<FieldMessage>{shownErrors.name}</FieldMessage>
 						</div>
 
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
-								<div className="flex items-start justify-between gap-2 min-w-0">
-									<label className={`${LABEL} shrink-0`}>SKU</label>
-									<CodeTakenNotice label="SKU" match={skuDupe} />
-								</div>
+								<FieldLabel
+									htmlFor={fieldId("sku")}
+									messageId={msgId("sku")}
+									error={shownErrors.sku}
+									hint={skuHint}
+									hintTone="warning"
+									className={LABEL}
+								>
+									SKU
+								</FieldLabel>
 								<input
+									id={fieldId("sku")}
+									aria-describedby={describedBy(msgId("sku"), shownErrors.sku, skuHint)}
 									type="text"
 									placeholder="e.g. PVC-ELB-24"
 									value={sku}
@@ -1399,13 +1388,21 @@ export default function CreateInventoryItem({
 									aria-invalid={!!shownErrors.sku}
 									disabled={isLoading}
 								/>
-								<FieldMessage>{shownErrors.sku}</FieldMessage>
 							</div>
 							{/* Single-valued grouping axis, deliberately not a tag — an item
 							    with three tags couldn't sit in one bucket. */}
 							<div className="min-w-0">
-								<label className={LABEL}>Category</label>
+								<FieldLabel
+									htmlFor={fieldId("category")}
+									messageId={msgId("category")}
+									error={shownErrors.category}
+									className={LABEL}
+								>
+									Category
+								</FieldLabel>
 								<SuggestInput
+									id={fieldId("category")}
+									aria-describedby={describedBy(msgId("category"), shownErrors.category)}
 									value={category}
 									onChange={setCategory}
 									suggestions={categorySuggestions}
@@ -1415,17 +1412,28 @@ export default function CreateInventoryItem({
 									aria-invalid={!!shownErrors.category}
 									disabled={isLoading}
 								/>
-								<FieldMessage>{shownErrors.category}</FieldMessage>
 							</div>
 						</div>
 
 						<div className="min-w-0">
-							<div className="flex items-start justify-between gap-2 min-w-0">
-								<label className={`${LABEL} shrink-0`}>Barcode / QR Code</label>
-								<CodeTakenNotice label="Code" match={barcodeDupe} />
-							</div>
+							<FieldLabel
+								htmlFor={fieldId("barcode")}
+								messageId={msgId("barcode")}
+								error={shownErrors.barcode}
+								hint={barcodeHint}
+								hintTone="warning"
+								className={LABEL}
+							>
+								Barcode / QR Code
+							</FieldLabel>
 							<div className="flex items-center gap-1.5">
 								<input
+									id={fieldId("barcode")}
+									aria-describedby={describedBy(
+										msgId("barcode"),
+										shownErrors.barcode,
+										barcodeHint,
+									)}
 									type="text"
 									data-barcode-input="true"
 									placeholder="UPC-A, EAN-13, Code128, QR…"
@@ -1447,7 +1455,6 @@ export default function CreateInventoryItem({
 									<BarcodeIcon size={16} />
 								</button>
 							</div>
-							<FieldMessage>{shownErrors.barcode}</FieldMessage>
 						</div>
 
 						<div className="min-w-0">
@@ -1510,8 +1517,20 @@ export default function CreateInventoryItem({
 						</div>
 
 						<div className="min-w-0">
-							<label className={LABEL}>Description</label>
+							<FieldLabel
+								htmlFor={fieldId("description")}
+								messageId={msgId("description")}
+								error={shownErrors.description}
+								className={LABEL}
+							>
+								Description
+							</FieldLabel>
 							<textarea
+								id={fieldId("description")}
+								aria-describedby={describedBy(
+									msgId("description"),
+									shownErrors.description,
+								)}
 								placeholder="Item description"
 								value={description}
 								onChange={(e) =>
@@ -1527,7 +1546,6 @@ export default function CreateInventoryItem({
 								aria-invalid={!!shownErrors.description}
 								disabled={isLoading}
 							/>
-							<FieldMessage>{shownErrors.description}</FieldMessage>
 						</div>
 
 						<div className="min-w-0">
@@ -1575,17 +1593,20 @@ export default function CreateInventoryItem({
 			case 2:
 				return (
 					<div className="space-y-3 min-w-0">
-						<StepErrorSummary errors={shownErrors} />
-
 						<section className={PANEL} aria-labelledby="inv-stock-heading">
 							<h3 id="inv-stock-heading" className={PANEL_TITLE}>
 								Stock
 							</h3>
 							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 								<div className="min-w-0">
-									<label className={LABEL}>
+									<FieldLabel
+										htmlFor={quantityReadOnly ? undefined : fieldId("quantity")}
+										messageId={msgId("quantity")}
+										error={shownErrors.quantity}
+										className={LABEL}
+									>
 										{isEdit ? "Quantity" : "Opening quantity"}
-									</label>
+									</FieldLabel>
 									{quantityReadOnly ? (
 										// Derived from the stock ledger, so this points at the
 										// endpoint that can actually move it instead of
@@ -1612,6 +1633,11 @@ export default function CreateInventoryItem({
 									) : (
 										<>
 											<input
+												id={fieldId("quantity")}
+												aria-describedby={describedBy(
+													msgId("quantity"),
+													shownErrors.quantity,
+												)}
 												type="number"
 												min="0"
 												aria-label="Quantity"
@@ -1636,9 +1662,6 @@ export default function CreateInventoryItem({
 												aria-invalid={!!shownErrors.quantity}
 												disabled={isLoading}
 											/>
-											<FieldMessage>
-												{shownErrors.quantity}
-											</FieldMessage>
 										</>
 									)}
 								</div>
@@ -1739,8 +1762,20 @@ export default function CreateInventoryItem({
 							    zero-stock item is usually a reference entry. */}
 							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 								<div className="min-w-0">
-									<label className={LABEL}>Location</label>
+									<FieldLabel
+										htmlFor={fieldId("location")}
+										messageId={msgId("location")}
+										error={shownErrors.location}
+										className={LABEL}
+									>
+										Location
+									</FieldLabel>
 									<SuggestInput
+										id={fieldId("location")}
+										aria-describedby={describedBy(
+											msgId("location"),
+											shownErrors.location,
+										)}
 										value={location}
 										onChange={setLocation}
 										suggestions={locationSuggestions}
@@ -1750,7 +1785,6 @@ export default function CreateInventoryItem({
 										aria-invalid={!!shownErrors.location}
 										disabled={isLoading}
 									/>
-									<FieldMessage>{shownErrors.location}</FieldMessage>
 								</div>
 								{!isEdit && (
 									<div className="min-w-0">
@@ -1777,10 +1811,20 @@ export default function CreateInventoryItem({
 							</h3>
 							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 								<div className="min-w-0">
-									<label className={LABEL}>
+									<FieldLabel
+										htmlFor={fieldId("unitPrice")}
+										messageId={msgId("unitPrice")}
+										error={shownErrors.unitPrice}
+										className={LABEL}
+									>
 										Unit Price ($)
-									</label>
+									</FieldLabel>
 									<input
+										id={fieldId("unitPrice")}
+										aria-describedby={describedBy(
+											msgId("unitPrice"),
+											shownErrors.unitPrice,
+										)}
 										type="number"
 										min="0"
 										step="0.01"
@@ -1800,13 +1844,19 @@ export default function CreateInventoryItem({
 										aria-invalid={!!shownErrors.unitPrice}
 										disabled={isLoading}
 									/>
-									<FieldMessage>{shownErrors.unitPrice}</FieldMessage>
 								</div>
 								<div className="min-w-0">
-									<label className={LABEL}>
+									<FieldLabel
+										htmlFor={fieldId("cost")}
+										messageId={msgId("cost")}
+										error={shownErrors.cost}
+										className={LABEL}
+									>
 										Cost ($)
-									</label>
+									</FieldLabel>
 									<input
+										id={fieldId("cost")}
+										aria-describedby={describedBy(msgId("cost"), shownErrors.cost)}
 										type="number"
 										min="0"
 										step="0.01"
@@ -1824,7 +1874,6 @@ export default function CreateInventoryItem({
 										aria-invalid={!!shownErrors.cost}
 										disabled={isLoading}
 									/>
-									<FieldMessage>{shownErrors.cost}</FieldMessage>
 								</div>
 							</div>
 							<div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
@@ -1982,10 +2031,20 @@ export default function CreateInventoryItem({
 
 							{lowStockEnabled && (
 								<div className="min-w-0">
-									<label className={LABEL}>
+									<FieldLabel
+										htmlFor={fieldId("lowStockThreshold")}
+										messageId={msgId("lowStockThreshold")}
+										error={shownErrors.lowStockThreshold}
+										className={LABEL}
+									>
 										Threshold
-									</label>
+									</FieldLabel>
 									<input
+										id={fieldId("lowStockThreshold")}
+										aria-describedby={describedBy(
+											msgId("lowStockThreshold"),
+											shownErrors.lowStockThreshold,
+										)}
 										type="number"
 										min="0"
 										placeholder="e.g. 10"
@@ -2009,9 +2068,6 @@ export default function CreateInventoryItem({
 										}
 										disabled={isLoading}
 									/>
-									<FieldMessage>
-										{shownErrors.lowStockThreshold}
-									</FieldMessage>
 								</div>
 							)}
 
@@ -2031,16 +2087,21 @@ export default function CreateInventoryItem({
 
 									{alertEmailsEnabled && (
 										<div className="min-w-0">
-											<label
-												className={
-													LABEL
-												}
+											<FieldLabel
+												htmlFor={fieldId("alertEmail")}
+												messageId={msgId("alertEmail")}
+												error={shownErrors.alertEmail}
+												required
+												className={LABEL}
 											>
-												Alert
-												Email
-												*
-											</label>
+												Alert Email
+											</FieldLabel>
 											<input
+												id={fieldId("alertEmail")}
+												aria-describedby={describedBy(
+													msgId("alertEmail"),
+													shownErrors.alertEmail,
+												)}
 												type="email"
 												placeholder="alerts@company.com"
 												value={
@@ -2067,11 +2128,6 @@ export default function CreateInventoryItem({
 													isLoading
 												}
 											/>
-											<FieldMessage>
-												{
-													shownErrors.alertEmail
-												}
-											</FieldMessage>
 										</div>
 									)}
 								</>
@@ -2089,17 +2145,18 @@ export default function CreateInventoryItem({
 				if (!showCaptureStep) return renderImagesReview();
 				return (
 					<div className="space-y-3 min-w-0">
-						{submitError && (
-							<div className="p-3 bg-error-bg border border-error-border rounded-lg">
-								<p className="text-sm text-error-text">{submitError}</p>
-							</div>
-						)}
-						<StepErrorSummary errors={shownErrors} listMessages />
-						<p className="text-sm text-text-secondary">
-							<span className="font-medium text-text-primary">{name || "This item"}</span>{" "}
-							will be created with the {quantity} unit{quantity === 1 ? "" : "s"} you{" "}
-							{isSerialized ? "scan or enter" : "confirm"} below.
-						</p>
+						<FormErrorBanner message={submitError} />
+						<div>
+							<p className="text-sm text-text-secondary">
+								<span className="font-medium text-text-primary">
+									{name || "This item"}
+								</span>{" "}
+								will be created with the {quantity} unit
+								{quantity === 1 ? "" : "s"} you{" "}
+								{isSerialized ? "scan or enter" : "confirm"} below.
+							</p>
+							<CaptureErrorLine errors={shownErrors} />
+						</div>
 						{isSerialized && (
 							<SerialCaptureList
 								itemId=""
@@ -2146,9 +2203,6 @@ export default function CreateInventoryItem({
 						? () => setTrackingConfirmOpen(true)
 						: handleSubmit,
 			)}
-			// The gate lives in handleNext, not in a disabled button: Next stays
-			// clickable so the click can explain what's blocking it.
-			canGoNext
 			isEditMode={isEdit}
 			submitLabel={
 				isEdit
@@ -2167,7 +2221,9 @@ export default function CreateInventoryItem({
 			hideStartFromExisting={!qbImportAvailable || !!selectedQBId}
 			onCloseSourceSearch={() => setQbSearchOpen(false)}
 		>
-			{stepContent}
+			<div ref={stepBodyRef} className="contents">
+				{stepContent}
+			</div>
 			{isScannerOpen && (
 				<BarcodeScanner
 					onScan={(code) => setBarcode(code)}

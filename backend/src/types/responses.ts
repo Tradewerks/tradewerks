@@ -12,6 +12,8 @@ export interface ErrorDetails {
 	message: string;
 	details?: unknown;
 	field?: string;
+	// Validation failures: first message per dotted input path (see zodErrorFields).
+	fields?: Record<string, string>;
 }
 
 //Optional metadata for responses
@@ -30,6 +32,7 @@ export interface ControllerResult<T = unknown> {
 	err: string;
 	item?: T | null;
 	message?: string;
+	fields?: Record<string, string>;
 }
 
 export const ErrorCodes = {
@@ -112,7 +115,8 @@ export const createErrorResponse = (
 	code: ErrorCode | string,
 	message: string,
 	details?: unknown,
-	field?: string
+	field?: string,
+	fields?: Record<string, string>,
 ): ApiResponse<null> => ({
 	success: false,
 	data: null,
@@ -121,6 +125,8 @@ export const createErrorResponse = (
 		message,
 		details,
 		field,
+		// Omitted rather than `undefined` so toStrictEqual on existing error bodies holds.
+		...(fields && Object.keys(fields).length > 0 ? { fields } : {}),
 	},
 	meta: {
 		timestamp: new Date().toISOString(),
@@ -147,15 +153,19 @@ export const httpError = (
 };
 
 // Controllers report a missing record as "<Thing> not found"; that's a 404 on every route.
+// Pass the whole result (not `result.err`) to forward its `fields`.
 export const sendResultErr = (
 	res: Response,
-	err: string,
+	result: string | { err: string; fields?: Record<string, string> },
 	status = 400,
 	code: ErrorCode = ErrorCodes.VALIDATION_ERROR,
-) =>
-	/ not found$/.test(err)
+) => {
+	const err = typeof result === "string" ? result : result.err;
+	const fields = typeof result === "string" ? undefined : result.fields;
+	return / not found$/.test(err)
 		? res.status(404).json(createErrorResponse(ErrorCodes.NOT_FOUND, err))
-		: res.status(status).json(createErrorResponse(code, err));
+		: res.status(status).json(createErrorResponse(code, err, undefined, undefined, fields));
+};
 
 // Prisma's messages carry query and schema internals; let those reach the 500 handler.
 export const isClientMessage = (e: unknown): e is Error =>

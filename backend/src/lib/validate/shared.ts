@@ -49,6 +49,30 @@ export function formatZodError(e: ZodError): string {
 	return `Validation failed: ${issues.join(", ")}`;
 }
 
+/**
+ * The API's `error.fields`: first message per dotted issue path, so a form can
+ * put each message on its own input. Pathless (whole-object) issues have no
+ * field to land on and stay in `message` only.
+ */
+export function zodErrorFields(e: ZodError): Record<string, string> {
+	const fields: Record<string, string> = {};
+	for (const issue of e.issues) {
+		const path = issue.path.map(String).join(".");
+		if (path && !(path in fields)) fields[path] = issue.message;
+	}
+	return fields;
+}
+
+/**
+ * A controller's `{ err }` for a ZodError, carrying `fields` alongside. Pass the
+ * controller's existing message so `error.message` stays byte-identical.
+ */
+export function zodErrorResult(
+	e: ZodError,
+	message: string = formatZodError(e),
+): { err: string; fields: Record<string, string> } {
+	return { err: message, fields: zodErrorFields(e) };
+}
 
 // ---------------------------------------------------------------------------
 // Stock quantity precision

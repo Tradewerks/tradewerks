@@ -1,5 +1,15 @@
-﻿import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useRef, useId } from "react";
 import type { ZodError } from "zod";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { lineItemErrors } from "../ui/forms/lineItemErrors";
+import { INPUT, LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
 import {
 	CreateJobSchema,
 	type CreateJobInput,
@@ -10,13 +20,12 @@ import {
 	type LineItemType,
 	type BaseLineItem,
 	type Priority,
-	PriorityValues,
 } from "../../types/common";
 import { useSelectedClient, useClientFilterSearch, useClientNames } from "../../hooks/useClients";
 import ClientPicker from "../clients/ClientPicker";
 import { useTaxGroups } from "../../hooks/useTaxGroups";
 import { rateToPercentInput } from "../../lib/formatTax";
-import { formatCurrency } from "../../util/util";
+import { formatCurrency, errorMessage } from "../../util/util";
 import { useJobSearchQuery } from "../../hooks/useJobs";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { getJobById } from "../../api/jobs";
@@ -31,7 +40,6 @@ import {
 import { getDraft } from "../../api/drafts";
 import type { DraftSummary, SourceType } from "../../types/drafts";
 import type { GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import LineItemsSection from "../ui/forms/LineItemsSection";
@@ -47,6 +55,7 @@ import { useStepWizard } from "../../hooks/forms/useStepWizard";
 import { useLineItems } from "../../hooks/forms/useLineItems";
 import { useLineItemsForCalc } from "../../hooks/forms/useLineItemsForCalc";
 import { useFinancialCalculations } from "../../hooks/forms/useFinancialCalculations";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
 
 type Step = 1 | 2 | 3;
 
@@ -62,19 +71,8 @@ const STEPS = [
 	{ id: 3 as Step, label: "Finalize" },
 ];
 
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v} className="text-black">
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
-
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+// Step 3 (Finalize) has no required inputs of its own.
+const VALIDATED_STEPS = [1, 2] as const satisfies readonly Step[];
 
 const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) => {
 	const [name, setName] = useState("");
@@ -84,6 +82,8 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 	const [geoData, setGeoData] = useState<GeocodeResult>();
 	const [isLoading, setIsLoading] = useState(false);
 	const [errors, setErrors] = useState<ZodError | null>(null);
+	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
 
 	const [sourceMode, setSourceMode] = useState<SourceType | null>(null);
 	const [sourceClientFilter, setSourceClientFilter] = useState("");
@@ -173,56 +173,40 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 		reset: resetWizard,
 	} = useStepWizard<Step>({ totalSteps: 3 as Step, initialStep: 1 as Step });
 
-	const validateStep1 = useCallback(
-		(): boolean =>
-			!!(
-				name.trim() &&
-				clientId.trim() &&
-				description.trim() &&
-				geoData?.address &&
-				priority
-			),
-		[name, clientId, description, geoData, priority]
+	const step1Errors = useMemo((): FieldErrors => {
+		const out: FieldErrors = {};
+		if (!name.trim()) out.name = "Required";
+		if (!clientId.trim()) out.client_id = "Required";
+		if (!priority) out.priority = "Required";
+		if (!description.trim()) out.description = "Required";
+		if (!geoData?.address) out.address = "Required";
+		return out;
+	}, [name, clientId, priority, description, geoData]);
+
+	const step2Errors = useMemo(() => lineItemErrors(activeLineItems), [activeLineItems]);
+
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors =>
+			step === 1 ? step1Errors : step === 2 ? step2Errors : NO_FIELD_ERRORS,
+		[step1Errors, step2Errors]
 	);
 
-	const validateStep2 = useCallback((): boolean => {
-		const meaningful = activeLineItems.filter((item) => {
-			const hasText =
-				item.name.trim() !== "" || (item.description?.trim() ?? "") !== "";
-			const hasNumbers = Number(item.unit_price) > 0;
-			const hasType = (item.item_type?.trim?.() ?? "") !== "";
-			return hasText || hasNumbers || hasType;
-		});
-		if (meaningful.length === 0) return true;
-		return meaningful.every(
-			(item) =>
-				item.name.trim() &&
-				Number(item.quantity) > 0 &&
-				Number(item.unit_price) >= 0
-		);
-	}, [activeLineItems]);
-
-	const validateStep = useCallback(
-		(step: Step): boolean => {
-			if (step === 1) return validateStep1();
-			if (step === 2) return validateStep2();
-			return true;
-		},
-		[validateStep1, validateStep2]
-	);
-
-	const canGoNext = validateStep(currentStep);
-
-	const canGoToStep = useCallback(
-		(targetStep: Step): boolean => {
-			if (targetStep === currentStep) return true;
-			if (visitedSteps.has(targetStep)) return true;
-			if (targetStep === currentStep + 1 && validateStep(currentStep))
-				return true;
-			return false;
-		},
-		[currentStep, visitedSteps, validateStep]
-	);
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext,
+		goToStep,
+	});
+	const fe = useMemo(() => ({ ...zodFieldErrors(errors), ...shownErrors }), [errors, shownErrors]);
 
 	const resetForm = useCallback(() => {
 		resetWizard();
@@ -234,11 +218,13 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 		resetLineItems();
 		resetFinancials();
 		setErrors(null);
+		resetValidation();
+		setSubmitError(null);
 		setSourceMode(null);
 		setSourceClientFilter("");
 		setCurrentDraftId(null);
 		setIsDirty(false);
-	}, [resetWizard, resetLineItems, resetFinancials]);
+	}, [resetWizard, resetLineItems, resetFinancials, resetValidation]);
 
 	useEffect(() => {
 		if (!isModalOpen) {
@@ -576,10 +562,12 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 			} else if (errorPaths.includes("line_items")) {
 				goToStep(2 as Step);
 			}
+			focusFirstInvalid();
 			return;
 		}
 
 		setErrors(null);
+		setSubmitError(null);
 		setIsLoading(true);
 		try {
 			await createJob(newJob);
@@ -592,24 +580,10 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 			resetForm();
 		} catch (error) {
 			console.error("Failed to create job:", error);
+			setSubmitError(errorMessage(error, "Couldn't create the job. Try again."));
 		} finally {
 			setIsLoading(false);
 		}
-	};
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (!fieldErrors.length) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
 	};
 
 	const stepContent = useMemo(() => {
@@ -654,8 +628,17 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 				return (
 					<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 						<div className="min-w-0">
-							<label className={LABEL}>Job Name *</label>
+							<FieldLabel
+								htmlFor={`${fid}-name`}
+								messageId={`${fid}-name-msg`}
+								error={fe.name}
+								required
+								className={LABEL}
+							>
+								Job Name
+							</FieldLabel>
 							<input
+								id={`${fid}-name`}
 								type="text"
 								placeholder="Job Name"
 								value={name}
@@ -663,17 +646,18 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 									setName(e.target.value);
 									markDirty();
 								}}
-								className={INPUT}
+								aria-invalid={!!fe.name}
+								aria-describedby={describedBy(`${fid}-name-msg`, fe.name)}
+								className={`${INPUT} ${fe.name ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="name" />
 						</div>
 
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
-								<label className={LABEL}>
-									Client *
-								</label>
+								<FieldLabel error={fe.client_id} required className={LABEL}>
+									Client
+								</FieldLabel>
 								<ClientPicker
 									value={clientId}
 									onChange={(v) => {
@@ -686,46 +670,37 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 										}
 									}}
 									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"client_id"
-									)}
+									error={!!fe.client_id}
 								/>
-								<ErrorDisplay path="client_id" />
 							</div>
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Priority *
-								</label>
-								<Dropdown
-									entries={PRIORITY_ENTRIES}
-									value={priority}
-									onChange={(v) => {
-										setPriority(
-											v as Priority
-										);
-										markDirty();
-									}}
-									defaultValue="Medium"
-									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"priority"
-									)}
-								/>
-								<ErrorDisplay path="priority" />
-							</div>
+							<PrioritySelect
+								value={priority}
+								onChange={(v) => {
+									setPriority(v);
+									markDirty();
+								}}
+								error={fe.priority}
+								disabled={isLoading}
+							/>
 						</div>
 
 						<div className="min-w-0">
-							<label className={LABEL}>
-								Description *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-description`}
+								messageId={`${fid}-description-msg`}
+								error={fe.description}
+								required
+								className={LABEL}
+							>
+								Description
+							</FieldLabel>
 							<textarea
+								id={`${fid}-description`}
+								aria-invalid={!!fe.description}
+								aria-describedby={describedBy(
+									`${fid}-description-msg`,
+									fe.description
+								)}
 								placeholder="Job Description"
 								value={description}
 								onChange={(e) => {
@@ -734,18 +709,26 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 									);
 									markDirty();
 								}}
-								className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+								className={`${TEXTAREA} h-14 lg:h-20 xl:h-24 ${fe.description ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="description" />
 						</div>
 
 						<div
 							className="relative min-w-0"
 							style={{ zIndex: 50 }}
 						>
-							<label className={LABEL}>Address *</label>
+							<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`}
+								error={fe.address ?? fe.coords}
+								required
+								className={LABEL}
+							>
+								Address
+							</FieldLabel>
 							<AddressForm
+								id={`${fid}-address`}
+								error={!!(fe.address ?? fe.coords)}
+								aria-describedby={describedBy(`${fid}-address-msg`, fe.address ?? fe.coords)}
 								mode={geoData ? "edit" : "create"}
 								originalValue={
 									geoData?.address || ""
@@ -755,8 +738,6 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 								handleChange={handleChangeAddress}
 								handleClear={handleClearAddress}
 							/>
-							<ErrorDisplay path="address" />
-							<ErrorDisplay path="coords" />
 						</div>
 					</div>
 				);
@@ -764,8 +745,8 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 			case 2:
 				return (
 					<div className="min-w-0 flex flex-col">
-						<ErrorDisplay path="line_items" />
 						<LineItemsSection
+							errors={fe}
 							onLinkInventory={setLineItemInventoryItem}
 							lineItems={activeLineItems}
 							isLoading={isLoading}
@@ -853,7 +834,8 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 		isLoading,
 		onClientQueryChange,
 		geoData,
-		errors,
+		fe,
+		fid,
 		activeLineItems,
 		lineItemsForCalc,
 		subtotal,
@@ -881,6 +863,7 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 
 	return (
 		<FormWizardContainer<Step>
+			footerError={submitError}
 			title="Create Job"
 			steps={STEPS}
 			currentStep={currentStep}
@@ -890,10 +873,9 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 			onClose={() => setIsModalOpen(false)}
 			canGoToStep={canGoToStep}
 			onStepClick={goToStep}
-			onNext={goNext}
+			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeCreate}
-			canGoNext={canGoNext}
+			onSubmit={guardSubmit(invokeCreate)}
 			submitLabel="Create Job"
 			isSourceSearchOpen={isSourceSearchOpen}
 			sourceMode={sourceMode || "existing"}
@@ -923,7 +905,9 @@ const CreateJob = ({ isModalOpen, setIsModalOpen, createJob }: CreateJobProps) =
 				createDraftMutation.isPending || updateDraftMutation.isPending
 			}
 		>
-			{stepContent}
+			<div ref={stepBodyRef} className="contents">
+				{stepContent}
+			</div>
 		</FormWizardContainer>
 	);
 };

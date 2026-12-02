@@ -1,17 +1,23 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
-import type { ZodError } from "zod";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { useUpdateRequestMutation } from "../../hooks/useRequests";
 import { UpdateRequestSchema, type Request, type UpdateRequestInput } from "../../types/requests";
-import { type Priority, PriorityValues } from "../../types/common";
+import { type Priority } from "../../types/common";
 import { normalizeCoords, type Coordinates, type GeocodeResult } from "../../types/location";
 import AddressForm from "../ui/AddressForm";
-import Dropdown from "../ui/Dropdown";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
 import { UndoButton, UndoButtonTop } from "../ui/forms/UndoButton";
 import { useDirtyTracking } from "../../hooks/forms/useDirtyTracking";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
 import { errorMessage } from "../../util/util";
 import { ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
+import { LABEL } from "../ui/forms/fieldStyles";
 
 interface EditRequestProps {
 	isModalOpen: boolean;
@@ -19,23 +25,25 @@ interface EditRequestProps {
 	request: Request;
 }
 
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v}>
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
-
 export default function EditRequest({ isModalOpen, setIsModalOpen, request }: EditRequestProps) {
 	const updateRequest = useUpdateRequestMutation();
 
 	const [geoData, setGeoData] = useState<{ address: string; coords?: Coordinates }>();
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	const [errors, setErrors] = useState<FieldErrors>(NO_FIELD_ERRORS);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	// Errors appear on submit; editing a field clears its own so fixed fields go quiet.
+	const clearError = useCallback(
+		(key: string) =>
+			setErrors((prev) => {
+				if (!(key in prev)) return prev;
+				const next = { ...prev };
+				delete next[key];
+				return next;
+			}),
+		[]
+	);
 	const [showAdditional, setShowAdditional] = useState(false);
 
 	const requestCoords = useMemo(() => normalizeCoords(request.coords), [request.coords]);
@@ -87,7 +95,7 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 
 			setShowAdditional(false);
 
-			setErrors(null);
+			setErrors(NO_FIELD_ERRORS);
 			setSubmitError(null);
 		}
 	}, [isModalOpen, request, requestCoords, setOriginals]);
@@ -100,6 +108,8 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 
 	const handleChangeAddress = (result: GeocodeResult) => {
 		setGeoData({ address: result.address, coords: result.coords });
+		clearError("address");
+		clearError("coords");
 	};
 
 	const handleClearAddress = () => {
@@ -129,12 +139,14 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 
 		const parseResult = UpdateRequestSchema.safeParse(updates);
 		if (!parseResult.success) {
-			setErrors(parseResult.error);
-			console.error("Validation errors:", parseResult.error);
+			const fieldErrors = zodFieldErrors(parseResult.error);
+			setErrors(fieldErrors);
+			if (fieldErrors.estimated_value) setShowAdditional(true);
+			focusFirstInvalid();
 			return;
 		}
 
-		setErrors(null);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 		setIsLoading(true);
 
@@ -151,34 +163,6 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 		}
 	};
 
-	const ErrorDisplay = useCallback(
-		({ path }: { path: string }) => {
-			if (!errors) return null;
-			const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-			if (fieldErrors.length === 0) return null;
-			return (
-				<div className="mt-0.5">
-					{fieldErrors.map((err, idx) => (
-						<p
-							key={idx}
-							className="text-error-text text-xs leading-tight"
-						>
-							{err.message}
-						</p>
-					))}
-				</div>
-			);
-		},
-		[errors]
-	);
-
-	const isFormValid = useMemo(() => {
-		return !!(
-			getValue("title").trim() &&
-			getValue("description").trim() &&
-			getValue("priority")
-		);
-	}, [getValue]);
 
 	const additionalPreviewTags = useMemo(() => {
 		const tags: string[] = [];
@@ -195,18 +179,28 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 				{/* Title */}
 				<div className="min-w-0">
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Title *
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-title`}
+						messageId={`${fid}-title-msg`}
+						error={errors.title}
+						required
+						className={LABEL}
+					>
+						Title
+					</FieldLabel>
 					<div className="relative">
 						<input
+							id={`${fid}-title`}
 							type="text"
 							placeholder="Request Title"
 							value={getValue("title")}
-							onChange={(e) =>
-								updateField("title", e.target.value)
-							}
-							className="border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pr-10 min-w-0"
+							onChange={(e) => {
+								updateField("title", e.target.value);
+								clearError("title");
+							}}
+							aria-invalid={!!errors.title}
+							aria-describedby={describedBy(`${fid}-title-msg`, errors.title)}
+							className={`border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pr-10 min-w-0 ${errors.title ? FIELD_INVALID : ""}`}
 							disabled={isLoading}
 						/>
 						<UndoButton
@@ -215,7 +209,6 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 							disabled={isLoading}
 						/>
 					</div>
-					<ErrorDisplay path="title" />
 				</div>
 
 				{/* Client and Priority Row */}
@@ -232,54 +225,54 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 						</p>
 					</div>
 
-					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-							Priority
-						</label>
-						<div className="relative">
-							<Dropdown
-								entries={PRIORITY_ENTRIES}
-								value={getValue("priority")}
-								onChange={(newValue) =>
-									updateField(
-										"priority",
-										newValue as Priority
-									)
-								}
-								disabled={isLoading}
-								error={errors?.issues.some(
-									(e) =>
-										e.path[0] ===
-										"priority"
-								)}
-							/>
+					<PrioritySelect
+						value={getValue("priority")}
+						onChange={(v) => {
+							updateField("priority", v);
+							clearError("priority");
+						}}
+						error={errors.priority}
+						disabled={isLoading}
+						trailing={
 							<UndoButton
 								show={isDirty("priority")}
 								onUndo={() => undoField("priority")}
 								position="right-9"
 								disabled={isLoading}
 							/>
-						</div>
-						<ErrorDisplay path="priority" />
-					</div>
+						}
+					/>
 				</div>
 
 				{/* Description */}
 				<div className="min-w-0">
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Description *
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-description`}
+						messageId={`${fid}-description-msg`}
+						error={errors.description}
+						required
+						className={LABEL}
+					>
+						Description
+					</FieldLabel>
 					<div className="relative">
 						<textarea
+							id={`${fid}-description`}
 							placeholder="Request Description"
 							value={getValue("description")}
-							onChange={(e) =>
+							onChange={(e) => {
 								updateField(
 									"description",
 									e.target.value
-								)
-							}
-							className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors pr-10 min-w-0"
+								);
+								clearError("description");
+							}}
+							aria-invalid={!!errors.description}
+							aria-describedby={describedBy(
+								`${fid}-description-msg`,
+								errors.description
+							)}
+							className={`border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors pr-10 min-w-0 ${errors.description ? FIELD_INVALID : ""}`}
 							disabled={isLoading}
 						/>
 						<UndoButtonTop
@@ -288,16 +281,18 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 							disabled={isLoading}
 						/>
 					</div>
-					<ErrorDisplay path="description" />
 				</div>
 
 				{/* Address */}
 				<div className="relative min-w-0" style={{ zIndex: 50 }}>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Address (Optional)
-					</label>
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`} error={errors.address || errors.coords} className={LABEL}>
+						Address
+					</FieldLabel>
 					<div className="relative">
 						<AddressForm
+							id={`${fid}-address`}
+							error={!!(errors.address || errors.coords)}
+							aria-describedby={describedBy(`${fid}-address-msg`, errors.address || errors.coords)}
 							mode={request.address ? "edit" : "create"}
 							originalValue={request.address || ""}
 							originalCoords={requestCoords}
@@ -306,8 +301,6 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 							handleClear={handleClearAddress}
 						/>
 					</div>
-					<ErrorDisplay path="address" />
-					<ErrorDisplay path="coords" />
 				</div>
 
 				{/* Additional Details Toggle */}
@@ -456,14 +449,27 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 							{/* Estimated Value (left) + Requires Quote (right) */}
 							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 								<div className="min-w-0">
-									<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
+									<FieldLabel
+										htmlFor={`${fid}-estimated-value`}
+										messageId={`${fid}-estimated-value-msg`}
+										error={errors.estimated_value}
+										className={LABEL}
+									>
 										Estimated Value
-									</label>
+									</FieldLabel>
 									<div className="relative">
 										<span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary text-sm">
 											$
 										</span>
 										<input
+											id={`${fid}-estimated-value`}
+											aria-invalid={
+												!!errors.estimated_value
+											}
+											aria-describedby={describedBy(
+												`${fid}-estimated-value-msg`,
+												errors.estimated_value
+											)}
 											type="number"
 											step="0.01"
 											min="0"
@@ -473,15 +479,18 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 											)}
 											onChange={(
 												e
-											) =>
+											) => {
 												updateField(
 													"estimatedValue",
 													e
 														.target
 														.value
-												)
-											}
-											className="border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pl-7 pr-10 min-w-0"
+												);
+												clearError(
+													"estimated_value"
+												);
+											}}
+											className={`border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pl-7 pr-10 min-w-0 ${errors.estimated_value ? FIELD_INVALID : ""}`}
 											disabled={
 												isLoading
 											}
@@ -563,12 +572,13 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 			isDirty,
 			isLoading,
 			errors,
+			fid,
+			clearError,
 			request,
 			requestCoords,
 			geoData,
 			showAdditional,
 			additionalPreviewTags,
-			ErrorDisplay,
 		]
 	);
 
@@ -582,14 +592,11 @@ export default function EditRequest({ isModalOpen, setIsModalOpen, request }: Ed
 			isOpen={isModalOpen}
 			onClose={() => setIsModalOpen(false)}
 			onSubmit={handleUpdate}
-			canGoNext={isFormValid}
 			submitLabel="Save Changes"
+			footerError={submitError}
 			isEditMode={true}
 		>
-			<>
-				<FormErrorBanner message={submitError} className="mb-2" />
-				{formContent}
-			</>
+			{formContent}
 		</FormWizardContainer>
 	);
 }

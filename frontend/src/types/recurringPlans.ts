@@ -366,9 +366,9 @@ export interface RecurringOccurrenceResponse {
 export const CreateRecurringPlanSchema = z
 	.object({
 		client_id: z.string().uuid("Invalid client ID"),
-		name: z.string().min(1, "Plan name is required"),
-		description: z.string().min(1, "Description is required"),
-		address: z.string().min(1, "Address is required"),
+		name: z.string().min(1, "Required"),
+		description: z.string().min(1, "Required"),
+		address: z.string().min(1, "Required"),
 		coords: z
 			.object({
 				lat: z.number(),
@@ -398,22 +398,22 @@ export const CreateRecurringPlanSchema = z
 			finish_constraint: z.enum(FinishConstraintValues),
 			arrival_time: z
 				.string()
-				.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+				.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 				.optional()
 				.nullable(),
 			arrival_window_start: z
 				.string()
-				.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+				.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 				.optional()
 				.nullable(),
 			arrival_window_end: z
 				.string()
-				.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+				.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 				.optional()
 				.nullable(),
 			finish_time: z
 				.string()
-				.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+				.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 				.optional()
 				.nullable(),
 		}),
@@ -440,7 +440,7 @@ export const CreateRecurringPlanSchema = z
 
 		invoice_schedule: z.object({
 			billing_basis: z.enum(InvoiceScheduleBillingBasisValues),
-			fixed_amount: z.number().positive("Fixed amount must be greater than 0").optional().nullable(),
+			fixed_amount: z.number().positive("Must be more than 0").optional().nullable(),
 			frequency: z.enum(InvoiceScheduleFrequencyValues),
 			day_of_month: z.number().int().min(1).max(31).optional().nullable(),
 			day_of_week: z.enum(WeekdayValues).optional().nullable(),
@@ -461,7 +461,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Weekly frequency requires at least one weekday",
+			message: "Pick at least one day",
 			path: ["rule", "by_weekday"],
 		}
 	)
@@ -473,7 +473,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Monthly frequency requires by_month_day",
+			message: "Pick a day",
 			path: ["rule", "by_month_day"],
 		}
 	)
@@ -485,7 +485,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Yearly frequency requires by_month",
+			message: "Pick a month",
 			path: ["rule", "by_month"],
 		}
 	)
@@ -497,7 +497,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Yearly frequency requires a day of the month",
+			message: "Pick a day",
 			path: ["rule", "by_month_day"],
 		}
 	)
@@ -509,7 +509,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival time is required when constraint is 'at'",
+			message: "Required",
 			path: ["rule", "arrival_time"],
 		}
 	)
@@ -524,7 +524,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival window start and end are required for 'between' constraint",
+			message: "Start and end required",
 			path: ["rule", "arrival_window_start"],
 		}
 	)
@@ -539,7 +539,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival deadline is required for 'by' constraint",
+			message: "Required",
 			path: ["rule", "arrival_window_end"],
 		}
 	)
@@ -555,7 +555,7 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Finish time is required for 'at' or 'by' constraint",
+			message: "Required",
 			path: ["rule", "finish_time"],
 		}
 	)
@@ -567,16 +567,16 @@ export const CreateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "End date must be after start date",
+			message: "Must be after start date",
 			path: ["ends_at"],
 		}
 	);
 
 export const UpdateRecurringPlanSchema = z
 	.object({
-		name: z.string().min(1, "Plan name is required").optional(),
-		description: z.string().min(1, "Description is required").optional(),
-		address: z.string().min(1, "Address is required").optional(),
+		name: z.string().min(1, "Required").optional(),
+		description: z.string().min(1, "Required").optional(),
+		address: z.string().min(1, "Required").optional(),
 		coords: z
 			.object({
 				lat: z.number(),
@@ -605,22 +605,22 @@ export const UpdateRecurringPlanSchema = z
 				finish_constraint: z.enum(FinishConstraintValues),
 				arrival_time: z
 					.string()
-					.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+					.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 					.optional()
 					.nullable(),
 				arrival_window_start: z
 					.string()
-					.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+					.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 					.optional()
 					.nullable(),
 				arrival_window_end: z
 					.string()
-					.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+					.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 					.optional()
 					.nullable(),
 				finish_time: z
 					.string()
-					.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+					.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 					.optional()
 					.nullable(),
 			})
@@ -649,7 +649,7 @@ export const UpdateRecurringPlanSchema = z
 
 		invoice_schedule: z.object({
 			billing_basis: z.enum(InvoiceScheduleBillingBasisValues),
-			fixed_amount: z.number().positive("Fixed amount must be greater than 0").optional().nullable(),
+			fixed_amount: z.number().positive("Must be more than 0").optional().nullable(),
 			frequency: z.enum(InvoiceScheduleFrequencyValues),
 			day_of_month: z.number().int().min(1).max(31).optional().nullable(),
 			day_of_week: z.enum(WeekdayValues).optional().nullable(),
@@ -667,7 +667,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "End date must be after start date",
+			message: "Must be after start date",
 			path: ["ends_at"],
 		}
 	)
@@ -683,7 +683,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Weekly frequency requires at least one weekday",
+			message: "Pick at least one day",
 			path: ["rule", "by_weekday"],
 		}
 	)
@@ -699,7 +699,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Monthly frequency requires by_month_day",
+			message: "Pick a day",
 			path: ["rule", "by_month_day"],
 		}
 	)
@@ -711,7 +711,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Yearly frequency requires by_month",
+			message: "Pick a month",
 			path: ["rule", "by_month"],
 		}
 	)
@@ -723,7 +723,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Yearly frequency requires a day of the month",
+			message: "Pick a day",
 			path: ["rule", "by_month_day"],
 		}
 	)
@@ -736,7 +736,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival time is required when constraint is 'at'",
+			message: "Required",
 			path: ["rule", "arrival_time"],
 		}
 	)
@@ -752,7 +752,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival window start and end are required for 'between' constraint",
+			message: "Start and end required",
 			path: ["rule", "arrival_window_start"],
 		}
 	)
@@ -768,7 +768,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Arrival deadline is required for 'by' constraint",
+			message: "Required",
 			path: ["rule", "arrival_window_end"],
 		}
 	)
@@ -785,7 +785,7 @@ export const UpdateRecurringPlanSchema = z
 			return true;
 		},
 		{
-			message: "Finish time is required for 'at' or 'by' constraint",
+			message: "Required",
 			path: ["rule", "finish_time"],
 		}
 	);

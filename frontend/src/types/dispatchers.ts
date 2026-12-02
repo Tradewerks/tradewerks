@@ -78,11 +78,11 @@ export interface ChangeDispatcherPasswordInput {
 
 export const CreateDispatcherSchema = z.object({
 	organization_id: z.string().uuid("Invalid organization ID").optional(),
-	name: z.string().min(1, "Dispatcher name is required"),
-	email: z.string().email("Invalid email address"),
-	phone: z.string().min(1, "Phone number is required").optional(),
-	password: z.string().min(8, "Password must be at least 8 characters").optional(),
-	title: z.string().min(1, "Title is required"),
+	name: z.string().min(1, "Required"),
+	email: z.string().trim().min(1, "Required").email("Invalid email"),
+	phone: z.string().min(1, "Required").optional(),
+	password: z.string().min(8, "Min 8 characters").optional(),
+	title: z.string().min(1, "Required"),
 	description: z.string().default(""),
 	organization_role_id: z.string().uuid("Invalid role ID").nullable().optional(),
 });

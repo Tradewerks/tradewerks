@@ -30,4 +30,13 @@ describe("PasswordSetField (07-F12)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
 		expect(input).toHaveAttribute("type", "password");
 	});
+
+	it("shows the error on the label row and marks the input invalid", () => {
+		renderField({ password: "short", error: "Min 8 characters" });
+		const input = screen.getByLabelText(/Password/);
+		const msg = screen.getByText("Min 8 characters");
+		expect(input).toHaveAttribute("aria-invalid", "true");
+		expect(input).toHaveAttribute("aria-describedby", msg.id);
+		expect(msg.parentElement).toContainElement(screen.getByText("Password"));
+	});
 });

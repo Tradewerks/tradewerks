@@ -570,11 +570,12 @@
         "runningTotal": "Total Acumulado"
     },
     "reminder": {
-        "needCategory": "Elige una categoría antes de guardar.",
-        "needTitle": "Ponle un título al recordatorio.",
-        "needInterval": "Define un intervalo en millas o un intervalo de tiempo.",
-        "needDue": "Define una fecha o un millaje de vencimiento.",
-        "checkForm": "Revisa el formulario.",
+        "needCategory": "Elige una categoría",
+        "needTitle": "Obligatorio",
+        "needInterval": "Define millas o tiempo",
+        "needDue": "Define fecha o millas",
+        "minOne": "Debe ser 1 o más",
+        "checkForm": "Revisa este valor",
         "added": "Recordatorio agregado.",
         "createFailed": "No se pudo crear el recordatorio.",
         "category": "Categoría",

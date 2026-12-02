@@ -15,6 +15,8 @@ import ExistingUnitPicker from "./ExistingUnitPicker";
 import ExistingBatchPicker, { type BatchPickDirection } from "./ExistingBatchPicker";
 import type { SerialUnitStatus } from "../../types/tracking";
 import { unitLabel } from "../../lib/units";
+import { errorMessage } from "../../util/util";
+import { FormFooterError } from "../ui/forms/FormFooterError";
 
 const ADJUST_TYPE_PERMS: Record<VehicleAdjustmentType, string> = {
 	field_loss: "adjust_field_loss",
@@ -394,17 +396,13 @@ function ConfirmStep({
 						{t("adjust.notePrefix", { note })}
 					</p>
 				)}
-				{error && (
-					<p className="text-xs text-error-text bg-error/10 border border-error/30 rounded-md px-3 py-2">
-						{error}
-					</p>
-				)}
 			</div>
 			<StepFooter
 				onBack={onBack}
 				onNext={onConfirm}
 				nextLabel={t("adjust.apply")}
 				isPending={isPending}
+				error={error}
 			/>
 		</>
 	);
@@ -455,6 +453,7 @@ function StepFooter({
 	nextLabel,
 	nextDisabled,
 	isPending,
+	error,
 }: {
 	onBack: () => void;
 	backLabel?: string;
@@ -462,23 +461,27 @@ function StepFooter({
 	nextLabel: string;
 	nextDisabled?: boolean;
 	isPending?: boolean;
+	error?: string | null;
 }) {
 	const { t } = useTranslation();
 	return (
 		// Sticky, not trailing: every step renders inside the modal's scrolling
 		// body, so a long list would otherwise push "Review →" below the fold with it.
-		<div className="sticky bottom-0 z-10 flex items-center justify-between px-5 py-3 border-t border-border bg-base">
-			<button
-				onClick={onBack}
-				disabled={isPending}
-				className="px-3 py-1.5 text-xs font-medium bg-surface border border-border rounded-md text-text-secondary hover:bg-surface-raised transition-colors disabled:opacity-50"
-			>
-				{backLabel ?? t("adjust.back")}
-			</button>
+		<div className="sticky bottom-0 z-10 flex items-center justify-between gap-3 px-5 py-3 border-t border-border bg-base">
+			<div className="flex min-w-0 items-center gap-3">
+				<button
+					onClick={onBack}
+					disabled={isPending}
+					className="shrink-0 px-3 py-1.5 text-xs font-medium bg-surface border border-border rounded-md text-text-secondary hover:bg-surface-raised transition-colors disabled:opacity-50"
+				>
+					{backLabel ?? t("adjust.back")}
+				</button>
+				<FormFooterError message={error} />
+			</div>
 			<button
 				onClick={onNext}
 				disabled={isPending || nextDisabled}
-				className="px-4 py-2 text-sm font-semibold bg-primary hover:enabled:bg-primary-hover text-on-primary rounded-md transition-colors disabled:opacity-50"
+				className="shrink-0 px-4 py-2 text-sm font-semibold bg-primary hover:enabled:bg-primary-hover text-on-primary rounded-md transition-colors disabled:opacity-50"
 			>
 				{isPending ? t("adjust.saving") : nextLabel}
 			</button>
@@ -796,7 +799,7 @@ export default function AdjustStockModal({
 			onSuccess?.();
 			onClose();
 		} catch (e: unknown) {
-			const message = e instanceof Error ? e.message : t("adjust.failed");
+			const message = errorMessage(e, t("adjust.failed"));
 			setSubmitError(message);
 			onError?.(message);
 		}

@@ -197,12 +197,29 @@ describe("step gating", () => {
 
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
-		expect(screen.getByText("Name is required.")).toBeInTheDocument();
+		expect(screen.getByText("Required")).toBeInTheDocument();
 		// Location is optional — an item can exist before it has a shelf.
 		expect(screen.queryByText("Location is required.")).not.toBeInTheDocument();
 		// Still on Basics — step 2's Quantity never mounted.
 		expect(screen.queryByLabelText("Quantity")).not.toBeInTheDocument();
 		expect(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V")).toHaveAttribute("aria-invalid", "true");
+	});
+
+	// Revealing an error must not shift the step: the message sits in the label
+	// row it belongs to, and there's no summary banner above the fields.
+	it("shows the name error on the Name label row, wired to the input, with no banner", async () => {
+		render(<CreateInventoryItem isOpen onClose={vi.fn()} />);
+
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+
+		const message = screen.getByText("Required");
+		const label = screen.getByText("Name", { selector: "label" });
+		expect(label.parentElement).toBe(message.parentElement);
+		const input = screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V");
+		expect(input).toHaveAttribute("aria-invalid", "true");
+		expect(message.id).toBeTruthy();
+		expect(input.getAttribute("aria-describedby")).toBe(message.id);
+		expect(screen.queryByText(/marked below before continuing/)).not.toBeInTheDocument();
 	});
 
 	it("advances once the step 1 errors are fixed, with no location", async () => {
@@ -228,14 +245,14 @@ describe("step gating", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Alert email is required while email alerts are on."),
+			screen.getByText("Required"),
 		).toBeInTheDocument();
 		// Still on Stock & Pricing.
 		expect(screen.getByLabelText("Quantity")).toBeInTheDocument();
 
 		await userEvent.type(screen.getByPlaceholderText("alerts@company.com"), "not-an-email");
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
-		expect(screen.getByText("Enter a valid email address.")).toBeInTheDocument();
+		expect(screen.getByText("Invalid email")).toBeInTheDocument();
 
 		await userEvent.clear(screen.getByPlaceholderText("alerts@company.com"));
 		await userEvent.type(screen.getByPlaceholderText("alerts@company.com"), "ops@co.com");
@@ -255,7 +272,7 @@ describe("step gating", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Name must be 255 characters or fewer — currently 256."),
+			screen.getByText("Max 255 characters (256)"),
 		).toBeInTheDocument();
 		expect(screen.queryByLabelText("Quantity")).not.toBeInTheDocument();
 		expect(mockCreateMutateAsync).not.toHaveBeenCalled();
@@ -276,7 +293,7 @@ describe("step gating", () => {
 		await userEvent.clear(screen.getByPlaceholderText("e.g. Capacitor 45/5 MFD 440V"));
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
-		expect(screen.getByText("Name is required.")).toBeInTheDocument();
+		expect(screen.getByText("Required")).toBeInTheDocument();
 		expect(screen.queryByLabelText("Quantity")).not.toBeInTheDocument();
 		expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
 	});
@@ -472,7 +489,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Quantity must be 0 or more, to two decimal places."),
+			screen.getByText("0 or more, max 2 decimals"),
 		).toBeInTheDocument();
 		// Still on Stock & Pricing — Next did not advance.
 		expect(screen.getByLabelText("Quantity")).toBeInTheDocument();
@@ -489,7 +506,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Quantity must be a whole number of 0 or more."),
+			screen.getByText("Whole number, 0 or more"),
 		).toBeInTheDocument();
 		expect(mockCreateMutateAsync).not.toHaveBeenCalled();
 	});
@@ -521,7 +538,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Low-stock threshold must be 0 or more, to two decimal places."),
+			screen.getByText("0 or more, max 2 decimals"),
 		).toBeInTheDocument();
 		expect(mockCreateMutateAsync).not.toHaveBeenCalled();
 	});
@@ -535,7 +552,7 @@ describe("fractional quantity + threshold (D1)", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 
 		expect(
-			screen.getByText("Low-stock threshold must be 0 or more, to two decimal places."),
+			screen.getByText("0 or more, max 2 decimals"),
 		).toBeInTheDocument();
 		expect(mockCreateMutateAsync).not.toHaveBeenCalled();
 	});
@@ -1206,7 +1223,7 @@ describe("category and location suggestions", () => {
 		await userEvent.paste("x".repeat(256));
 		await userEvent.click(screen.getByRole("button", { name: "Next" }));
 		expect(
-			screen.getByText("Location must be 255 characters or fewer — currently 256."),
+			screen.getByText("Max 255 characters (256)"),
 		).toBeInTheDocument();
 	});
 });

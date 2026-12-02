@@ -16,6 +16,8 @@ export interface SuggestInputProps {
 	/** The caller's input classes, so validation styling stays theirs. */
 	className: string;
 	"aria-invalid"?: boolean;
+	"aria-describedby"?: string;
+	id?: string;
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -44,6 +46,8 @@ export default function SuggestInput({
 	ariaLabel,
 	className,
 	"aria-invalid": ariaInvalid,
+	"aria-describedby": ariaDescribedBy,
+	id,
 }: SuggestInputProps) {
 	const [open, setOpen] = useState(false);
 	const [active, setActive] = useState(-1);
@@ -135,6 +139,8 @@ export default function SuggestInput({
 				aria-controls={listId}
 				aria-activedescendant={showList && active >= 0 ? `${listId}-${active}` : undefined}
 				aria-invalid={ariaInvalid}
+				aria-describedby={ariaDescribedBy}
+				id={id}
 				autoComplete="off"
 				value={value}
 				onChange={(e) => {

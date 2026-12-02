@@ -4,10 +4,7 @@ import { Plus } from "lucide-react";
 import { useSuppliers } from "../../hooks/useSuppliers";
 import { normalizeSupplierName } from "../../lib/suppliers";
 import type { Supplier, SupplierCapture } from "../../types/suppliers";
-
-const INPUT =
-	"border border-border-input px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0 disabled:opacity-60";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
 
 const PANEL_MAX_HEIGHT = 192; // matches max-h-48 below
 const VIEWPORT_MARGIN = 8;

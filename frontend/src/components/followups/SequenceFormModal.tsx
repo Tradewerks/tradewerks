@@ -1,5 +1,4 @@
-import { useState } from "react";
-import type { ZodError } from "zod";
+import { useId, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Info, Loader2, Plus, Trash2, X } from "lucide-react";
 import FullPopup from "../ui/FullPopup";
 import {
@@ -21,6 +20,11 @@ import {
 	type FollowupStep,
 } from "../../types/followups";
 import { LABEL, INPUT, TEXTAREA, Toggle } from "./shared";
+import { FieldError, FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { NO_FIELD_ERRORS, useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import Dropdown from "../ui/Dropdown";
 
 interface StepDraft {
 	key: string;
@@ -70,8 +74,9 @@ export default function SequenceFormModal({
 	const [steps, setSteps] = useState<StepDraft[]>(
 		() => initial?.steps.map(stepFromInput) ?? []
 	);
-	const [errors, setErrors] = useState<ZodError | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const bodyRef = useRef<HTMLDivElement>(null);
 
 	const isReminder = triggerType === "visit_scheduled";
 
@@ -106,42 +111,38 @@ export default function SequenceFormModal({
 		setSteps((prev) => prev.map((s) => (s.key === key ? { ...s, ...patch } : s)));
 	};
 
-	const stepIssue = (index: number, field: string) =>
-		errors?.issues.find(
-			(e) => e.path[0] === "steps" && e.path[1] === index && e.path[2] === field
-		);
+	const buildData = (): CreateSequenceInput => ({
+		name: name.trim(),
+		description: description.trim() || null,
+		trigger_type: triggerType,
+		stop_on_open: stopOnOpen,
+		is_active: isActive,
+		steps: steps.map((s, i) => ({
+			category: s.category,
+			step_order: i + 1,
+			delay_amount: s.delay_amount,
+			delay_unit: s.delay_unit,
+			condition: s.condition,
+		})),
+	});
 
-	const topLevelIssues = (field: string) => errors?.issues.filter((e) => e.path[0] === field) ?? [];
-	const stepsListIssue = errors?.issues.find((e) => e.path.length === 1 && e.path[0] === "steps");
+	const fieldErrors = useMemo(() => {
+		const parsed = CreateSequenceSchema.safeParse(buildData());
+		return parsed.success ? NO_FIELD_ERRORS : zodFieldErrors(parsed.error);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [name, description, triggerType, stopOnOpen, isActive, steps]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors, () => bodyRef.current);
+	// zodFieldErrors also files each step's issue under the root "steps" key; only an
+	// empty list means the list itself failed.
+	const stepsListError = steps.length === 0 ? errors.steps : undefined;
 
 	const handleSubmit = async () => {
-		const data: CreateSequenceInput = {
-			name: name.trim(),
-			description: description.trim() || null,
-			trigger_type: triggerType,
-			stop_on_open: stopOnOpen,
-			is_active: isActive,
-			steps: steps.map((s, i) => ({
-				category: s.category,
-				step_order: i + 1,
-				delay_amount: s.delay_amount,
-				delay_unit: s.delay_unit,
-				condition: s.condition,
-			})),
-		};
-
-		const parsed = CreateSequenceSchema.safeParse(data);
-		if (!parsed.success) {
-			setErrors(parsed.error);
-			return;
-		}
-
-		setErrors(null);
+		if (!attempt()) return;
 		setSubmitError(null);
 		try {
-			await onSubmit(data);
+			await onSubmit(buildData());
 		} catch (e) {
-			setSubmitError(e instanceof Error ? e.message : "Failed to save sequence.");
+			setSubmitError(errorMessage(e, "Failed to save sequence."));
 		}
 	};
 
@@ -160,22 +161,28 @@ export default function SequenceFormModal({
 				</button>
 			</div>
 
-			<div className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4 overflow-y-auto">
+			<div ref={bodyRef} className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4 overflow-y-auto">
 				<div>
-					<label className={LABEL}>Name *</label>
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={errors.name}
+						required
+						className={LABEL}
+					>
+						Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
+						aria-invalid={!!errors.name}
+						aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+						className={`${INPUT} ${errors.name ? FIELD_INVALID : ""}`}
 						placeholder="e.g. Quote follow-up (3 step)"
 						disabled={isPending}
 					/>
-					{topLevelIssues("name").map((err) => (
-						<p className="mt-1 text-xs text-error-text" key={err.message}>
-							{err.message}
-						</p>
-					))}
 				</div>
 
 				<div>
@@ -192,18 +199,20 @@ export default function SequenceFormModal({
 
 				<div>
 					<label className={LABEL}>Trigger</label>
-					<select
+					<Dropdown
 						value={triggerType}
-						onChange={(e) => setTriggerType(e.target.value as FollowupTriggerType)}
-						className={INPUT}
+						onChange={(v) => setTriggerType(v as FollowupTriggerType)}
 						disabled={isPending}
-					>
-						{FollowupTriggerTypeValues.map((t) => (
-							<option key={t} value={t}>
-								{FollowupTriggerTypeLabels[t]}
-							</option>
-						))}
-					</select>
+						entries={
+							<>
+								{FollowupTriggerTypeValues.map((t) => (
+									<option key={t} value={t}>
+										{FollowupTriggerTypeLabels[t]}
+									</option>
+								))}
+							</>
+						}
+					/>
 				</div>
 
 				{isReminder && (
@@ -231,22 +240,25 @@ export default function SequenceFormModal({
 
 				{/* Steps builder */}
 				<div>
-					<div className="mb-1.5 flex items-center justify-between">
-						<label className={LABEL}>Steps *</label>
+					<div className="mb-1.5 flex items-center justify-between gap-3">
+						<div className="flex min-w-0 items-center gap-3">
+							<span className={`${LABEL} shrink-0`}>
+								Steps<span aria-hidden> *</span>
+							</span>
+							<FieldError id={`${fid}-steps-msg`}>{stepsListError}</FieldError>
+						</div>
 						<button
 							type="button"
 							onClick={addStep}
 							disabled={isPending}
-							className="flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised"
+							aria-invalid={!!stepsListError}
+							aria-describedby={describedBy(`${fid}-steps-msg`, stepsListError)}
+							className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised"
 						>
 							<Plus size={12} />
 							Add Step
 						</button>
 					</div>
-
-					{stepsListIssue && (
-						<p className="mb-2 text-xs text-error-text">{stepsListIssue.message}</p>
-					)}
 
 					{steps.length === 0 ? (
 						<p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-text-muted">
@@ -255,17 +267,22 @@ export default function SequenceFormModal({
 					) : (
 						<div className="space-y-2">
 							{steps.map((step, index) => {
-								const categoryErr = stepIssue(index, "category");
-								const delayErr = stepIssue(index, "delay_amount");
+								const categoryErr = errors[`steps.${index}.category`];
+								const delayErr = errors[`steps.${index}.delay_amount`];
+								const stepErr = delayErr ?? categoryErr;
+								const stepMsgId = `${fid}-step-${index}-msg`;
 								return (
 									<div
 										key={step.key}
 										className="rounded-md border border-border-subtle bg-surface p-2.5"
 									>
-										<div className="mb-2 flex items-center justify-between">
-											<span className="text-xs font-semibold text-text-tertiary">
-												Step {index + 1}
-											</span>
+										<div className="mb-2 flex items-center justify-between gap-3">
+											<div className="flex min-w-0 items-center gap-3">
+												<span className="shrink-0 text-xs font-semibold text-text-tertiary">
+													Step {index + 1}
+												</span>
+												<FieldError id={stepMsgId}>{stepErr}</FieldError>
+											</div>
 											<div className="flex items-center gap-1">
 												<button
 													type="button"
@@ -299,29 +316,25 @@ export default function SequenceFormModal({
 
 										<div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_90px_100px_170px]">
 											<div>
-												<select
+												<Dropdown
 													value={step.category}
-													onChange={(e) =>
-														updateStep(step.key, {
-															category: e.target
-																.value as EmailTemplateCategory,
-														})
-													}
-													className={INPUT}
+													onChange={(v) => updateStep(step.key, {
+															category: v as EmailTemplateCategory,
+														})}
+													error={!!categoryErr}
+													aria-describedby={describedBy(stepMsgId, categoryErr)}
 													disabled={isPending}
 													title="Postmark template alias sent for this step"
-												>
-													{EmailTemplateCategoryValues.map((c) => (
-														<option key={c} value={c}>
-															{EmailTemplateCategoryLabels[c]}
-														</option>
-													))}
-												</select>
-												{categoryErr && (
-													<p className="mt-1 text-xs text-error-text">
-														{categoryErr.message}
-													</p>
-												)}
+													entries={
+														<>
+															{EmailTemplateCategoryValues.map((c) => (
+																<option key={c} value={c}>
+																	{EmailTemplateCategoryLabels[c]}
+																</option>
+															))}
+														</>
+													}
+												/>
 											</div>
 											<div>
 												<input
@@ -333,51 +346,48 @@ export default function SequenceFormModal({
 															delay_amount: Number(e.target.value),
 														})
 													}
-													className={INPUT}
+													aria-label={`Step ${index + 1} delay`}
+													aria-invalid={!!delayErr}
+													aria-describedby={describedBy(stepMsgId, delayErr)}
+													className={`${INPUT} ${delayErr ? FIELD_INVALID : ""}`}
 													disabled={isPending}
 												/>
-												{delayErr && (
-													<p className="mt-1 text-xs text-error-text">
-														{delayErr.message}
-													</p>
-												)}
 											</div>
 											<div>
-												<select
+												<Dropdown
 													value={step.delay_unit}
-													onChange={(e) =>
-														updateStep(step.key, {
-															delay_unit: e.target.value as DelayUnit,
-														})
-													}
-													className={INPUT}
+													onChange={(v) => updateStep(step.key, {
+															delay_unit: v as DelayUnit,
+														})}
 													disabled={isPending}
-												>
-													{DelayUnitValues.map((u) => (
-														<option key={u} value={u}>
-															{DelayUnitLabels[u]}
-														</option>
-													))}
-												</select>
+													entries={
+														<>
+															{DelayUnitValues.map((u) => (
+																<option key={u} value={u}>
+																	{DelayUnitLabels[u]}
+																</option>
+															))}
+														</>
+													}
+												/>
 											</div>
 											<div>
-												<select
+												<Dropdown
 													value={step.condition}
-													onChange={(e) =>
-														updateStep(step.key, {
-															condition: e.target
-																.value as FollowupStepCondition,
-														})
-													}
-													className={INPUT}
+													onChange={(v) => updateStep(step.key, {
+															condition: v as FollowupStepCondition,
+														})}
 													disabled={isPending}
-												>
-													{FollowupStepConditionValues.map((c) => (
-														<option key={c} value={c}>
-															{FollowupStepConditionLabels[c]}
-														</option>
-													))}
-												</select>
+													entries={
+														<>
+															{FollowupStepConditionValues.map((c) => (
+																<option key={c} value={c}>
+																	{FollowupStepConditionLabels[c]}
+																</option>
+															))}
+														</>
+													}
+												/>
 											</div>
 										</div>
 									</div>
@@ -389,7 +399,7 @@ export default function SequenceFormModal({
 			</div>
 
 			<div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-base flex-shrink-0">
-				{submitError ? <p className="text-xs text-error-text">{submitError}</p> : <span />}
+				<FormFooterError message={submitError} />
 				<div className="flex items-center gap-2">
 					<button
 						onClick={onClose}

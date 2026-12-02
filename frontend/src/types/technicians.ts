@@ -180,14 +180,14 @@ export interface UpdateTechnicianInput {
 // ============================================================================
 
 export const CreateTechnicianSchema = z.object({
-	name: z.string().min(1, "Technician name is required"),
-	email: z.string().email("Invalid email address"),
-	phone: z.string().min(1, "Phone number is required"),
-	password: z.string().min(8, "Password must be at least 8 characters").optional(),
-	title: z.string().min(1, "Title is required"),
+	name: z.string().min(1, "Required"),
+	email: z.string().trim().min(1, "Required").email("Invalid email"),
+	phone: z.string().min(1, "Required"),
+	password: z.string().min(8, "Min 8 characters").optional(),
+	title: z.string().min(1, "Required"),
 	description: z.string().default(""),
 	organization_role_id: z.string().uuid("Invalid role ID").nullable().optional(),
-	cost_rate: z.number().min(0, "Cost rate cannot be negative").nullable().optional(),
+	cost_rate: z.number().min(0, "Must be 0 or more").nullable().optional(),
 	status: z.enum(TechnicianStatusValues).default("Offline"),
 	hire_date: z.coerce
 		.date()
@@ -204,8 +204,8 @@ export const CreateTechnicianSchema = z.object({
 export const UpdateTechnicianSchema = z
 	.object({
 		name: z.string().min(1, "Technician name is required").optional(),
-		email: z.string().email("Invalid email address").optional(),
-		phone: z.string().min(1, "Phone number is required").optional(),
+		email: z.string().email("Invalid email").optional(),
+		phone: z.string().min(1, "Required").optional(),
 		password: z.string().min(8, "Password must be at least 8 characters").optional(),
 		title: z.string().min(1, "Title is required").optional(),
 		description: z.string().optional(),

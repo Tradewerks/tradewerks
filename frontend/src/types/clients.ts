@@ -138,8 +138,8 @@ export interface UpdateClientInput {
 }
 
 export const CreateClientSchema = z.object({
-	name: z.string().min(1, "Client name is required").max(128, "Client name must be 128 characters or fewer"),
-	address: z.string().min(1, "Address is required"),
+	name: z.string().trim().min(1, "Required").max(128, "Max 128 characters"),
+	address: z.string().min(1, "Required"),
 	coords: z.object({
 		lat: z.number(),
 		lon: z.number(),
@@ -149,8 +149,8 @@ export const CreateClientSchema = z.object({
 });
 
 export const UpdateClientSchema = z.object({
-	name: z.string().min(1, "Client name is required").max(128, "Client name must be 128 characters or fewer").optional(),
-	address: z.string().min(1, "Address is required").optional(),
+	name: z.string().trim().min(1, "Required").max(128, "Max 128 characters").optional(),
+	address: z.string().min(1, "Required").optional(),
 	coords: z
 		.object({
 			lat: z.number(),
@@ -224,7 +224,7 @@ export interface UpdateClientContactInput {
 
 export const CreateContactSchema = z.object({
 	name: z.string().min(1, "Contact name is required"),
-	email: z.string().email("Invalid email address").optional().or(z.literal("")),
+	email: z.string().email("Invalid email").optional().or(z.literal("")),
 	phone: z.string().optional().or(z.literal("")),
 	type: z.string().optional().or(z.literal("")),
 	client_id: z.string().uuid().optional(),
@@ -236,7 +236,7 @@ export const CreateContactSchema = z.object({
 export const UpdateContactSchema = z
 	.object({
 		name: z.string().min(1, "Contact name is required").optional(),
-		email: z.string().email("Invalid email address").optional().or(z.literal("")),
+		email: z.string().email("Invalid email").optional().or(z.literal("")),
 		phone: z.string().optional().or(z.literal("")),
 		type: z.string().optional().or(z.literal("")),
 		is_active: z.boolean().optional(),

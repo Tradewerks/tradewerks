@@ -1,6 +1,5 @@
 import LoadSvg from "../../assets/icons/loading.svg?react";
-import { useMemo, useRef, useState } from "react";
-import type { ZodError } from "zod";
+import { useId, useMemo, useRef, useState } from "react";
 import FullPopup from "../ui/FullPopup";
 import { CreateClientSchema, type CreateClientInput } from "../../types/clients";
 import type { GeocodeResult } from "../../types/location";
@@ -9,6 +8,17 @@ import ToggleSwitch from "../ui/ToggleSwitch";
 import { X } from "lucide-react";
 import { useQBCustomerQuery, useQBMappedCustomersQuery, useQBStatusQuery } from "../../hooks/useQuickbooks";
 import { TemplateSearch, type TemplateSearchResult } from "../ui/forms/TemplateSearch";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import {
+	focusFirstInvalid,
+	hasFieldErrors,
+	NO_FIELD_ERRORS,
+	zodFieldErrors,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
 
 interface CreateClientProps {
 	isModalOpen: boolean;
@@ -16,15 +26,14 @@ interface CreateClientProps {
 	createClient: (input: CreateClientInput) => Promise<string>;
 }
 
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors";
-
 const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClientProps) => {
+	const fid = useId();
 	const nameRef = useRef<HTMLInputElement>(null);
+	const bodyRef = useRef<HTMLDivElement>(null);
 	const [geoData, setGeoData] = useState<GeocodeResult>();
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	const [attempted, setAttempted] = useState(false);
+	const [errors, setErrors] = useState<FieldErrors>(NO_FIELD_ERRORS);
 	const [mode, setMode] = useState<"new" | "import">("new");
 	const [selectedQBId, setSelectedQBId] = useState("");
 	const [submitError, setSubmitError] = useState<string | null>(null);
@@ -54,15 +63,44 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 			}));
 	}, [customers, mappedIds]);
 
+	const buildInput = (geo: GeocodeResult | undefined): CreateClientInput => ({
+		name: nameRef.current?.value.trim() ?? "",
+		address: geo?.address.trim() ?? "",
+		coords: geo?.coords ?? { lat: 0, lon: 0 },
+		is_active: selectedCustomer?.Active ?? true,
+		is_tax_exempt: isTaxExempt,
+		...(mode === "import" && selectedQBId
+			? {
+					qb_customer_id: selectedQBId,
+					qb_contact_email: selectedCustomer?.PrimaryEmailAddr?.Address,
+					qb_contact_name:
+						[selectedCustomer?.GivenName, selectedCustomer?.FamilyName]
+							.filter(Boolean)
+							.join(" ") || selectedCustomer?.DisplayName,
+					qb_contact_phone: selectedCustomer?.PrimaryPhone?.FreeFormNumber,
+				}
+			: {}),
+	});
+
+	const validate = (geo: GeocodeResult | undefined): FieldErrors => {
+		const parsed = CreateClientSchema.safeParse(buildInput(geo));
+		const out: FieldErrors = parsed.success ? {} : { ...zodFieldErrors(parsed.error) };
+		if (!geo) out.address = "Select from suggestions";
+		return out;
+	};
+
 	const handleChangeAddress = (result: GeocodeResult) => {
-		setGeoData({ address: result.address, coords: result.coords });
+		const next = { address: result.address, coords: result.coords };
+		setGeoData(next);
+		if (attempted) setErrors(validate(next));
 	};
 
 	const handleModeChange = (next: "new" | "import") => {
 		setMode(next);
 		setSelectedQBId("");
 		setGeoData(undefined);
-		setErrors(null);
+		setAttempted(false);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 	};
 
@@ -78,7 +116,8 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 		setMode("new");
 		setSelectedQBId("");
 		setGeoData(undefined);
-		setErrors(null);
+		setAttempted(false);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 		setIsTaxExempt(false);
 	};
@@ -91,46 +130,26 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 	const invokeCreate = async () => {
 		if (!nameRef.current || isLoading) return;
 
-		if (!geoData) {
-			setSubmitError("Select an address from the suggestions dropdown.");
+		setAttempted(true);
+		const fieldErrors = validate(geoData);
+		setErrors(fieldErrors);
+		if (hasFieldErrors(fieldErrors)) {
+			focusFirstInvalid(bodyRef.current);
 			return;
 		}
+		const newClient = buildInput(geoData);
 
-		const newClient: CreateClientInput = {
-			name: nameRef.current.value.trim(),
-			address: geoData.address.trim(),
-			coords: geoData.coords,
-			is_active: selectedCustomer?.Active ?? true,
-			is_tax_exempt: isTaxExempt,
-			...(mode === "import" && selectedQBId ? { 
-				qb_customer_id: selectedQBId,
-				qb_contact_email: selectedCustomer?.PrimaryEmailAddr?.Address,
-				qb_contact_name: [selectedCustomer?.GivenName, selectedCustomer?.FamilyName].filter(Boolean).join(" ") || selectedCustomer?.DisplayName,
-				qb_contact_phone: selectedCustomer?.PrimaryPhone?.FreeFormNumber,
-			 } : {}),
-		};
-
-		const parseResult = CreateClientSchema.safeParse(newClient);
-		if (!parseResult.success) {
-			setErrors(parseResult.error);
-			return;
-		}
-
-		setErrors(null);
 		setSubmitError(null);
 		setIsLoading(true);
 		try {
 			await createClient(newClient);
 			handleClose();
 		} catch (e) {
-			setSubmitError(e instanceof Error ? e.message : "Failed to create client.");
+			setSubmitError(errorMessage(e, "Failed to create client."));
 		} finally {
 			setIsLoading(false);
 		}
 	};
-
-	const nameErrors = errors?.issues.filter((e) => e.path[0] === "name") ?? [];
-	const addressErrors = errors?.issues.filter((e) => e.path[0] === "address") ?? [];
 
 	const qbAddressHint = selectedCustomer?.BillAddr
 		? [
@@ -160,7 +179,7 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 			</div>
 
 			{/* Body */}
-			<div className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4">
+			<div ref={bodyRef} className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-2 lg:space-y-3 xl:space-y-4">
 				{/* Mode toggle ─ only shown when QB is connected */}
 				{qbStatus?.connected && (
 					<div className="flex rounded-md border border-border overflow-hidden text-sm">
@@ -240,32 +259,44 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 				{(mode === "new" || selectedQBId) && (
 					<>
 						<div>
-							<label className={LABEL}>Client Name *</label>
+							<FieldLabel
+								htmlFor={`${fid}-name`}
+								messageId={`${fid}-name-msg`}
+								error={errors.name}
+								required
+								className={LABEL}
+							>
+								Client Name
+							</FieldLabel>
 							<input
+								id={`${fid}-name`}
 								key={selectedQBId || "new"}
 								type="text"
 								placeholder="e.g. Riverside Properties"
-								className={INPUT}
+								className={`${INPUT} ${errors.name ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 								defaultValue={selectedCustomer?.DisplayName ?? ""}
 								maxLength={128}
 								ref={nameRef}
+								aria-invalid={!!errors.name}
+								aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+								onChange={() => {
+									if (attempted) setErrors(validate(geoData));
+								}}
 							/>
-							{nameErrors.map((err) => (
-								<p className="mt-1 text-xs text-error-text" key={err.message}>
-									{err.message}
-								</p>
-							))}
 						</div>
 
 						<div>
-							<label className={LABEL}>Address *</label>
-							<AddressForm handleChange={handleChangeAddress} />
-							{addressErrors.map((err) => (
-								<p className="mt-1 text-xs text-error-text" key={err.message}>
-									{err.message}
-								</p>
-							))}
+							<FieldLabel
+								htmlFor={`${fid}-address`}
+								messageId={`${fid}-address-msg`}
+								error={errors.address}
+								required
+								className={LABEL}
+							>
+								Address
+							</FieldLabel>
+							<AddressForm id={`${fid}-address`} error={!!(errors.address)} aria-describedby={describedBy(`${fid}-address-msg`, errors.address)} handleChange={handleChangeAddress} />
 						</div>
 
 						<div className="flex items-center gap-3 rounded-lg border border-border-subtle px-3 py-2.5">
@@ -289,11 +320,7 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 
 			{/* Footer */}
 			<div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-base flex-shrink-0">
-				{submitError ? (
-					<p className="text-xs text-error-text">{submitError}</p>
-				) : (
-					<span />
-				)}
+				<FormFooterError message={submitError} />
 				{isLoading ? (
 					<LoadSvg className="w-8 h-8" />
 				) : (
@@ -327,4 +354,3 @@ const CreateClient = ({ isModalOpen, setIsModalOpen, createClient }: CreateClien
 };
 
 export default CreateClient;
-

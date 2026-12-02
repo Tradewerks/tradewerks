@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { X, ChevronRight } from "lucide-react";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import type { OrganizationRole } from "../../types/organizations";
@@ -6,6 +6,12 @@ import { PERMISSION_CATALOGS } from "../../lib/permissionCatalogs";
 import { isPermissionOffered } from "../../lib/permissionAccess";
 import { useEntitlements } from "../../hooks/useEntitlements";
 import HiddenModulePermissionsNote from "./HiddenModulePermissionsNote";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { useRevealedErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface EditRoleProps {
 	isModalOpen: boolean;
@@ -14,9 +20,6 @@ interface EditRoleProps {
 	updateRole: (id: string, input: Omit<OrganizationRole, "id">) => Promise<void>;
 }
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
 const PANEL_LABEL = "text-[10px] font-medium text-text-tertiary uppercase tracking-wider";
 const CATEGORY_HEADER =
 	"px-2.5 py-1 flex items-center justify-between bg-surface sticky top-0 border-b border-border";
@@ -29,15 +32,19 @@ const EditRole = ({ isModalOpen, setIsModalOpen, role, updateRole }: EditRolePro
 	const [permissions, setPermissions] = useState<string[]>([...role.permissions]);
 	const [isDefault, setIsDefault] = useState(role.is_default);
 	const [isLoading, setIsLoading] = useState(false);
-	const [nameError, setNameError] = useState("");
+	const [saveError, setSaveError] = useState<string | null>(null);
+	const fid = useId();
+	const fieldErrors = useMemo((): FieldErrors => (name.trim() ? {} : { name: "Required" }), [name]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
 
 	const resetForm = useCallback(() => {
 		setName(role.name);
 		setBaseTier(role.base_tier);
 		setPermissions([...role.permissions]);
 		setIsDefault(role.is_default);
-		setNameError("");
-	}, [role]);
+		setSaveError(null);
+		resetErrors();
+	}, [role, resetErrors]);
 
 	useEffect(() => {
 		if (isModalOpen) {
@@ -83,24 +90,21 @@ const EditRole = ({ isModalOpen, setIsModalOpen, role, updateRole }: EditRolePro
 
 	const invokeUpdate = async () => {
 		if (isLoading) return;
+		if (!attempt()) return;
 		const trimmedName = name.trim();
-		if (!trimmedName) {
-			setNameError("Role name is required");
-			return;
-		}
-		setNameError("");
+		setSaveError(null);
 		setIsLoading(true);
 		try {
 			await updateRole(role.id, { name: trimmedName, base_tier: baseTier, permissions, is_default: isDefault });
 			setIsModalOpen(false);
 		} catch (error) {
 			console.error("Failed to update role:", error);
+			setSaveError(errorMessage(error, "Failed to update role."));
 		} finally {
 			setIsLoading(false);
 		}
 	};
 
-	const isFormValid = useMemo(() => !!name.trim(), [name]);
 
 	const formContent = useMemo(() => {
 		const availableCategories = activeCatalog
@@ -122,34 +126,46 @@ const EditRole = ({ isModalOpen, setIsModalOpen, role, updateRole }: EditRolePro
 
 		return (
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
+				<FormErrorBanner message={saveError} />
+
 				{/* Name */}
 				<div className="min-w-0">
-					<label className={LABEL}>Role Name *</label>
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={errors.name}
+						required
+						className={LABEL}
+					>
+						Role Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						placeholder="e.g. Senior Technician"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
+						aria-invalid={!!errors.name}
+						aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+						className={`${INPUT} ${errors.name ? FIELD_INVALID : ""}`}
 						disabled={isLoading}
 					/>
-					{nameError && (
-						<p className="mt-0.5 text-error-text text-xs leading-tight">{nameError}</p>
-					)}
 				</div>
 
 				{/* Base Tier */}
 				<div className="min-w-0">
-					<label className={LABEL}>Base Tier *</label>
-					<select
+					<label className={LABEL}>Base Tier</label>
+					<Dropdown
 						value={baseTier}
-						onChange={(e) => handleTierChange(e.target.value as "dispatcher" | "technician")}
-						className={INPUT}
+						onChange={(v) => handleTierChange(v as "dispatcher" | "technician")}
 						disabled={isLoading}
-					>
-						<option value="dispatcher">Dispatcher</option>
-						<option value="technician">Technician</option>
-					</select>
+						entries={
+							<>
+								<option value="dispatcher">Dispatcher</option>
+								<option value="technician">Technician</option>
+							</>
+						}
+					/>
 				</div>
 
 				{/* Default role toggle */}
@@ -269,7 +285,7 @@ const EditRole = ({ isModalOpen, setIsModalOpen, role, updateRole }: EditRolePro
 				</div>
 			</div>
 		);
-	}, [name, baseTier, activeCatalog, entitlements, permissions, isDefault, isLoading, nameError]);
+	}, [name, baseTier, activeCatalog, entitlements, permissions, isDefault, isLoading, errors.name, fid, saveError]);
 
 	return (
 		<FormWizardContainer
@@ -281,7 +297,6 @@ const EditRole = ({ isModalOpen, setIsModalOpen, role, updateRole }: EditRolePro
 			isOpen={isModalOpen}
 			onClose={() => setIsModalOpen(false)}
 			onSubmit={invokeUpdate}
-			canGoNext={isFormValid}
 			submitLabel="Save Changes"
 		>
 			{formContent}

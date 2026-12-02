@@ -28,8 +28,9 @@ const STOCK_QTY_MESSAGE = "Amount must have at most 2 decimal places and be at m
 const money = (label: string) =>
 	z
 		.number()
-		.min(0, `${label} must be non-negative`)
-		.refine(isStorableStockQty, { message: STOCK_QTY_MESSAGE });
+		.min(0, "Must be 0 or more")
+		.refine(isStorableStockQty, { message: STOCK_QTY_MESSAGE })
+		.describe(label);
 
 const signedMoney = (label: string) =>
 	z
@@ -40,8 +41,9 @@ const signedMoney = (label: string) =>
 const positiveMoney = (label: string) =>
 	z
 		.number()
-		.positive(`${label} must be positive`)
-		.refine(isStorableStockQty, { message: STOCK_QTY_MESSAGE });
+		.positive("Must be more than 0")
+		.refine(isStorableStockQty, { message: STOCK_QTY_MESSAGE })
+		.describe(label);
 
 // Matches item name cap
 export const DESCRIPTION_MAX = 255;
@@ -56,7 +58,7 @@ const allocationSchema = z.object({
 /** Job allocation only valid on a non_stock line — same rule as the backend. */
 const lineSchema = z
 	.object({
-		description: z.string().trim().min(1, "Item is required").max(DESCRIPTION_MAX),
+		description: z.string().trim().min(1, "Required").max(DESCRIPTION_MAX),
 		quantity: positiveMoney("Quantity"),
 		unit_price: signedMoney("Unit price"),
 		line_total: signedMoney("Line total").optional(),
@@ -72,31 +74,31 @@ const lineSchema = z
 			ctx.addIssue({
 				code: z.ZodIssueCode.custom,
 				path: ["disposition"],
-				message: "A negative line cannot be received into stock",
+				message: "Can't receive a negative line",
 			});
 		}
 		if (l.job_id != null && l.disposition !== "non_stock") {
 			ctx.addIssue({
 				code: z.ZodIssueCode.custom,
 				path: ["job_id"],
-				message: "A job allocation is only valid on a non_stock line",
+				message: "Only for job-costed lines",
 			});
 		}
 	});
 
 export const createPurchaseSchema = z.object({
-	vendor_name: z.string().trim().min(1, "Vendor name is required").max(VENDOR_NAME_MAX),
-	supplier_id: z.string().uuid("Supplier is required"),
+	vendor_name: z.string().trim().min(1, "Required").max(VENDOR_NAME_MAX),
+	supplier_id: z.string().uuid("Select a supplier"),
 	purchased_at: z.coerce.date().optional(),
 	tax_group_id: z.string().uuid().nullable().optional(),
 	tax_amount: money("Tax amount").optional(),
 	allocations: z.array(allocationSchema).max(50).optional(),
-	lines: z.array(lineSchema).min(1, "At least one line is required").max(200),
+	lines: z.array(lineSchema).min(1, "Add at least one line").max(200),
 });
 
 export const updatePurchaseSchema = z.object({
-	vendor_name: z.string().trim().min(1, "Vendor name is required").max(VENDOR_NAME_MAX),
-	supplier_id: z.string().uuid("Supplier is required"),
+	vendor_name: z.string().trim().min(1, "Required").max(VENDOR_NAME_MAX),
+	supplier_id: z.string().uuid("Select a supplier"),
 	purchased_at: z.coerce.date().optional(),
 	tax_group_id: z.string().uuid().nullable().optional(),
 	tax_amount: money("Tax amount").optional(),
@@ -105,7 +107,7 @@ export const updatePurchaseSchema = z.object({
 
 /** Replaces the whole line set — no partial-line-update path exists. */
 export const replaceLinesSchema = z.object({
-	lines: z.array(lineSchema).min(1, "At least one line is required").max(200),
+	lines: z.array(lineSchema).min(1, "Add at least one line").max(200),
 });
 
 export const cancelPurchaseSchema = z.object({

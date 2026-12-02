@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
+﻿import { useState, useEffect, useCallback, memo, useMemo, useRef, useId } from "react";
 import {
 	Plus,
 	Edit2,
@@ -31,6 +31,11 @@ import {
 	useSetContactConsentMutation,
 } from "../../hooks/useClients";
 import { usePermission } from "../../hooks/usePermission";
+import { FieldError, FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { focusFirstInvalid } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import { LABEL } from "../ui/forms/fieldStyles";
 
 interface ContactManagerProps {
 	clientId: string;
@@ -52,8 +57,14 @@ interface FieldErrors {
 	relationship?: string;
 	primary?: string;
 	billing?: string;
-	general?: string;
 }
+
+const NO_ERRORS: FieldErrors = {};
+
+const inputClass = (invalid: boolean, extra = "") =>
+	`w-full px-3 py-2 bg-base border border-border rounded text-sm text-text-primary focus:outline-none focus:border-primary ${extra} ${
+		invalid ? FIELD_INVALID : ""
+	}`;
 
 const EMPTY_FORM_DATA: ContactFormData = {
 	name: "",
@@ -68,6 +79,7 @@ interface ContactFormProps {
 	editingContactId: string | null;
 	formData: ContactFormData;
 	fieldErrors: FieldErrors;
+	saveError: string | null;
 	isPrimary: boolean;
 	isBilling: boolean;
 	shouldDisablePrimary: boolean;
@@ -94,6 +106,7 @@ const ContactForm = memo(function ContactForm({
 	editingContactId,
 	formData,
 	fieldErrors,
+	saveError,
 	isPrimary,
 	isBilling,
 	shouldDisablePrimary,
@@ -115,6 +128,7 @@ const ContactForm = memo(function ContactForm({
 	onCloseSearch,
 }: ContactFormProps) {
 	const searchContainerRef = useRef<HTMLDivElement>(null);
+	const fid = useId();
 
 	// Close search results on click outside
 	useEffect(() => {
@@ -134,12 +148,6 @@ const ContactForm = memo(function ContactForm({
 
 	return (
 		<form onSubmit={onSubmit} className="space-y-3 min-w-0" noValidate>
-			{fieldErrors.general && (
-				<div className="p-2 bg-error/10 border border-error/20 rounded text-xs text-error-text">
-					{fieldErrors.general}
-				</div>
-			)}
-
 			{formMode === "link" && (
 				<div ref={searchContainerRef} className="relative z-50">
 					<Search
@@ -214,23 +222,26 @@ const ContactForm = memo(function ContactForm({
 
 			{(formMode === "create" || editingContactId) && (
 				<div className="min-w-0">
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={fieldErrors.name}
+						required
+						className={LABEL}
+					>
+						Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						name="name"
-						placeholder="Full name *"
+						placeholder="Full name"
 						value={formData.name}
 						onChange={onChange}
-						className={`w-full px-3 py-2 bg-base border rounded text-sm text-text-primary focus:outline-none ${
-							fieldErrors.name
-								? "border-error focus:border-error"
-								: "border-border focus:border-primary"
-						}`}
+						aria-invalid={!!fieldErrors.name}
+						aria-describedby={describedBy(`${fid}-name-msg`, fieldErrors.name)}
+						className={inputClass(!!fieldErrors.name)}
 					/>
-					{fieldErrors.name && (
-						<p className="mt-1 text-xs text-error-text">
-							{fieldErrors.name}
-						</p>
-					)}
 				</div>
 			)}
 
@@ -240,71 +251,79 @@ const ContactForm = memo(function ContactForm({
 				<>
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
 						<div className="min-w-0">
+							<FieldLabel
+								htmlFor={`${fid}-email`}
+								messageId={`${fid}-email-msg`}
+								error={fieldErrors.email}
+								className={LABEL}
+							>
+								Email
+							</FieldLabel>
 							<input
+								id={`${fid}-email`}
 								type="email"
 								name="email"
-								placeholder="Email"
 								value={formData.email}
 								onChange={onChange}
 								disabled={
 									formMode === "link" &&
 									!!selectedContact
 								}
-								className={`w-full px-3 py-2 bg-base border rounded text-sm text-text-primary disabled:opacity-50 focus:outline-none ${
-									fieldErrors.email
-										? "border-error focus:border-error"
-										: "border-border focus:border-primary"
-								}`}
+								aria-invalid={!!fieldErrors.email}
+								aria-describedby={describedBy(`${fid}-email-msg`, fieldErrors.email)}
+								className={inputClass(!!fieldErrors.email, "disabled:opacity-50")}
 							/>
-							{fieldErrors.email && (
-								<p className="mt-1 text-xs text-error-text">
-									{fieldErrors.email}
-								</p>
-							)}
 						</div>
 						<div className="min-w-0">
+							<FieldLabel
+								htmlFor={`${fid}-phone`}
+								messageId={`${fid}-phone-msg`}
+								error={fieldErrors.phone}
+								className={LABEL}
+							>
+								Phone
+							</FieldLabel>
 							<input
+								id={`${fid}-phone`}
 								type="tel"
 								name="phone"
-								placeholder="Phone"
 								value={formData.phone}
 								onChange={onChange}
 								disabled={
 									formMode === "link" &&
 									!!selectedContact
 								}
-								className={`w-full px-3 py-2 bg-base border rounded text-sm text-text-primary disabled:opacity-50 focus:outline-none ${
-									fieldErrors.phone
-										? "border-error focus:border-error"
-										: "border-border focus:border-primary"
-								}`}
+								aria-invalid={!!fieldErrors.phone}
+								aria-describedby={describedBy(`${fid}-phone-msg`, fieldErrors.phone)}
+								className={inputClass(!!fieldErrors.phone, "disabled:opacity-50")}
 							/>
-							{fieldErrors.phone && (
-								<p className="mt-1 text-xs text-error-text">
-									{fieldErrors.phone}
-								</p>
-							)}
 						</div>
 					</div>
 
 					<div className="min-w-0">
+						<FieldLabel
+							htmlFor={`${fid}-relationship`}
+							messageId={`${fid}-relationship-msg`}
+							error={fieldErrors.relationship}
+							required
+							className={LABEL}
+						>
+							Relationship
+						</FieldLabel>
 						<input
+							id={`${fid}-relationship`}
 							type="text"
 							name="relationship"
-							placeholder="Relationship * (e.g., Owner)"
+							placeholder="e.g., Owner"
 							value={formData.relationship}
 							onChange={onChange}
-							className={`w-full px-3 py-2 bg-base border rounded text-sm text-text-primary focus:outline-none ${
+							aria-invalid={!!fieldErrors.relationship}
+							aria-describedby={describedBy(
+								`${fid}-relationship-msg`,
 								fieldErrors.relationship
-									? "border-error focus:border-error"
-									: "border-border focus:border-primary"
-							}`}
+							)}
+							className={inputClass(!!fieldErrors.relationship)}
 						/>
-						{fieldErrors.relationship && (
-							<p className="mt-1 text-xs text-error-text">
-								{fieldErrors.relationship}
-							</p>
-						)}
 					</div>
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -330,6 +349,11 @@ const ContactForm = memo(function ContactForm({
 									disabled={
 										shouldDisablePrimary
 									}
+									aria-invalid={!!fieldErrors.primary}
+									aria-describedby={describedBy(
+										`${fid}-primary-msg`,
+										fieldErrors.primary
+									)}
 									className="w-3.5 h-3.5 rounded bg-surface-inset border-border-strong accent-primary flex-shrink-0"
 								/>
 								<span
@@ -341,12 +365,12 @@ const ContactForm = memo(function ContactForm({
 								>
 									Primary Contact
 								</span>
+								<span className="ml-auto flex min-w-0">
+									<FieldError id={`${fid}-primary-msg`}>
+										{fieldErrors.primary}
+									</FieldError>
+								</span>
 							</label>
-							{fieldErrors.primary && (
-								<p className="mt-1 text-xs text-error-text">
-									{fieldErrors.primary}
-								</p>
-							)}
 						</div>
 						<div className="min-w-0">
 							<label
@@ -370,6 +394,11 @@ const ContactForm = memo(function ContactForm({
 									disabled={
 										shouldDisableBilling
 									}
+									aria-invalid={!!fieldErrors.billing}
+									aria-describedby={describedBy(
+										`${fid}-billing-msg`,
+										fieldErrors.billing
+									)}
 									className="w-3.5 h-3.5 rounded bg-surface-inset border-border-strong accent-primary flex-shrink-0"
 								/>
 								<span
@@ -381,14 +410,16 @@ const ContactForm = memo(function ContactForm({
 								>
 									Billing Contact
 								</span>
+								<span className="ml-auto flex min-w-0">
+									<FieldError id={`${fid}-billing-msg`}>
+										{fieldErrors.billing}
+									</FieldError>
+								</span>
 							</label>
-							{fieldErrors.billing && (
-								<p className="mt-1 text-xs text-error-text">
-									{fieldErrors.billing}
-								</p>
-							)}
 						</div>
 					</div>
+
+					<FormErrorBanner message={saveError} className="text-xs" />
 
 					<div className="flex gap-2">
 						<button
@@ -523,7 +554,8 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 	const [formMode, setFormMode] = useState<FormMode>(null);
 	const [editingContactId, setEditingContactId] = useState<string | null>(null);
 	const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
-	const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+	const [attempted, setAttempted] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 	const [formData, setFormData] = useState<ContactFormData>(EMPTY_FORM_DATA);
 	const [isPrimary, setIsPrimary] = useState(false);
 	const [isBilling, setIsBilling] = useState(false);
@@ -559,7 +591,7 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 					? updateRelationship.error
 					: null;
 		if (!failed) return null;
-		return failed instanceof Error ? failed.message : "Failed to save";
+		return errorMessage(failed, "Failed to save");
 	};
 
 	// permissions
@@ -571,7 +603,8 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 		setFormData(EMPTY_FORM_DATA);
 		setIsPrimary(false);
 		setIsBilling(false);
-		setFieldErrors({});
+		setAttempted(false);
+		setSaveError(null);
 		setSearchQuery("");
 		setSelectedContact(null);
 		setShowSearchResults(false);
@@ -614,59 +647,61 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 		setShowSearchResults(false);
 	}, []);
 
-	const validateForm = useCallback(
-		(existingLinks: ClientContactLink[] | undefined): boolean => {
-			const errors: FieldErrors = {};
+	// Computed live; only shown once a save has been attempted.
+	const liveErrors = useMemo((): FieldErrors => {
+		const existingLinks = contactLinks;
+		const errors: FieldErrors = {};
 
-			if (!formData.name.trim()) {
-				errors.name = "Name is required";
-			} else if (formData.name.trim().length < 2) {
-				errors.name = "Name must be at least 2 characters";
+		if (!formData.name.trim()) {
+			errors.name = "Required";
+		} else if (formData.name.trim().length < 2) {
+			errors.name = "Min 2 characters";
+		}
+
+		if (formData.email?.trim()) {
+			const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+			if (!emailRegex.test(formData.email)) {
+				errors.email = "Invalid email";
 			}
+		}
 
-			if (formData.email?.trim()) {
-				const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-				if (!emailRegex.test(formData.email)) {
-					errors.email = "Please enter a valid email address";
-				}
+		if (formData.phone?.trim()) {
+			const phoneDigits = formData.phone.replace(/\D/g, "");
+			if (phoneDigits.length < 10) {
+				errors.phone = "Min 10 digits";
 			}
+		}
 
-			if (formData.phone?.trim()) {
-				const phoneDigits = formData.phone.replace(/\D/g, "");
-				if (phoneDigits.length < 10) {
-					errors.phone = "Phone number must be at least 10 digits";
-				}
-			}
+		if (!formData.relationship.trim()) {
+			errors.relationship = "Required";
+		}
 
-			if (!formData.relationship.trim()) {
-				errors.relationship = "Relationship is required";
-			}
+		const otherPrimaryExists = existingLinks?.some(
+			(link) => link.is_primary && link.contact?.id !== editingContactId
+		);
+		const otherBillingExists = existingLinks?.some(
+			(link) => link.is_billing && link.contact?.id !== editingContactId
+		);
 
-			const otherPrimaryExists = existingLinks?.some(
-				(link) => link.is_primary && link.contact?.id !== editingContactId
-			);
-			const otherBillingExists = existingLinks?.some(
-				(link) => link.is_billing && link.contact?.id !== editingContactId
-			);
+		if (isPrimary && otherPrimaryExists) {
+			errors.primary = "Already assigned";
+		}
+		if (isBilling && otherBillingExists) {
+			errors.billing = "Already assigned";
+		}
 
-			if (isPrimary && otherPrimaryExists) {
-				errors.primary = "Another contact is already set as primary";
-			}
-			if (isBilling && otherBillingExists) {
-				errors.billing = "Another contact is already set as billing";
-			}
-
-			setFieldErrors(errors);
-			return Object.keys(errors).length === 0;
-		},
-		[formData, isPrimary, isBilling, editingContactId]
-	);
+		return errors;
+	}, [formData, isPrimary, isBilling, editingContactId, contactLinks]);
+	const fieldErrors = attempted ? liveErrors : NO_ERRORS;
 
 	const handleSubmit = useCallback(
 		async (e: React.FormEvent) => {
 			e.preventDefault();
 			if (!EDIT_CONTACTS) return;
-			if (!validateForm(contactLinks)) {
+			setAttempted(true);
+			setSaveError(null);
+			if (Object.keys(liveErrors).length > 0) {
+				focusFirstInvalid();
 				return;
 			}
 
@@ -713,11 +748,7 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 				}
 				resetForm();
 			} catch (error) {
-				const errorMsg =
-					error instanceof Error
-						? error.message
-						: "Failed to save contact";
-				setFieldErrors({ general: errorMsg });
+				setSaveError(errorMessage(error, "Failed to save contact"));
 			}
 		},
 		[
@@ -728,8 +759,7 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 			isPrimary,
 			isBilling,
 			clientId,
-			contactLinks,
-			validateForm,
+			liveErrors,
 			resetForm,
 			linkContact,
 			updateContact,
@@ -770,7 +800,6 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 		if (!EDIT_CONTACTS) return;
 		const { name, value } = e.target;
 		setFormData((prev) => ({ ...prev, [name]: value }));
-		setFieldErrors((prev) => ({ ...prev, [name]: undefined }));
 	}, [EDIT_CONTACTS]);
 
 	const handleSearchChange = useCallback(
@@ -800,12 +829,10 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 
 	const handlePrimaryChange = useCallback((checked: boolean) => {
 		setIsPrimary(checked);
-		setFieldErrors((prev) => ({ ...prev, primary: undefined }));
 	}, []);
 
 	const handleBillingChange = useCallback((checked: boolean) => {
 		setIsBilling(checked);
-		setFieldErrors((prev) => ({ ...prev, billing: undefined }));
 	}, []);
 
 	const shouldDisablePrimary = useMemo(
@@ -900,6 +927,7 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 							editingContactId={editingContactId}
 							formData={formData}
 							fieldErrors={fieldErrors}
+							saveError={saveError}
 							isPrimary={isPrimary}
 							isBilling={isBilling}
 							shouldDisablePrimary={shouldDisablePrimary}
@@ -975,6 +1003,7 @@ export default function ContactManager({ clientId }: ContactManagerProps) {
 											fieldErrors={
 												fieldErrors
 											}
+											saveError={saveError}
 											isPrimary={
 												isPrimary
 											}

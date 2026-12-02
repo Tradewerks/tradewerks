@@ -7,6 +7,9 @@ import type { TaxGroup } from "../../../types/tax";
 import { parseTaxChoice } from "../../../lib/taxEditorMode";
 import TaxChoiceOptions from "./TaxChoiceOptions";
 import { formatCurrency } from "../../../util/util";
+import type { FieldErrors } from "./formErrors";
+import { FieldError } from "./FormField";
+import { rowErrors } from "./lineItemErrors";
 
 interface LineItemsSectionProps {
 	lineItems: BaseLineItem[];
@@ -56,6 +59,8 @@ interface LineItemsSectionProps {
 	onTaxGroupBulkSet?: (groupId: string | null, taxable: boolean) => void;
 	autoMode?: boolean;
 	keptRateLabel?: string | null;
+	/** The form's FieldErrors; rows read their `line_items.<id>.<field>` keys. */
+	errors?: FieldErrors;
 }
 
 const LineItemsSection = ({
@@ -89,6 +94,7 @@ const LineItemsSection = ({
 	onTaxGroupBulkSet,
 	autoMode = false,
 	keptRateLabel = null,
+	errors,
 }: LineItemsSectionProps) => {
 	const canRemove = lineItems.length > minItems;
 	const [bulkSelectKey, setBulkSelectKey] = useState(0);
@@ -104,9 +110,12 @@ const LineItemsSection = ({
 				}
 			>
 				<div className={`flex items-center justify-between gap-2${stickyHeader ? " pb-2" : ""}`}>
-					<h3 className="text-xs lg:text-sm font-semibold text-text-primary uppercase tracking-wider flex-shrink-0">
-						Line Items {required && "*"}
-					</h3>
+					<div className="flex items-center gap-3 min-w-0">
+						<h3 className="text-xs lg:text-sm font-semibold text-text-primary uppercase tracking-wider flex-shrink-0">
+							Line Items {required && "*"}
+						</h3>
+						<FieldError>{errors?.line_items}</FieldError>
+					</div>
 					<div className="flex items-center gap-2 min-w-0">
 						{/* Import button — shown when there are linked visit/job items to import */}
 						{onImport && (
@@ -187,6 +196,7 @@ const LineItemsSection = ({
 						onTaxChange={onTaxChange}
 						autoMode={autoMode}
 						keptRateLabel={keptRateLabel}
+						errors={errors ? rowErrors(errors, item.id) : undefined}
 					/>
 				))}
 			</div>

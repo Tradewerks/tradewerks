@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Plus, Loader2, X } from "lucide-react";
 import {
 	useTaxRates,
@@ -13,6 +13,10 @@ import { formatRatePercent } from "../../../lib/formatTax";
 import { DeactivateModal, RowMenu, inputBase, labelBase } from "./taxSettingsUi";
 import { percentToRate, rateToPercent, useFeedback } from "./taxSettingsHelpers";
 import { RATES_EXPLAINER, ratesOutsideActiveGroups } from "./taxSettingsCopy";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../../ui/forms/FormField";
+import { FormFooterError } from "../../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../../ui/forms/formErrors";
+import { errorMessage } from "../../../util/util";
 
 // ============================================================================
 // TAX RATE FORM MODAL
@@ -32,22 +36,20 @@ function RateFormModal({ mode, initial, isPending, error, onSubmit, onClose }: R
 	const [pct, setPct] = useState(initial ? rateToPercent(initial.rate) : "");
 	const [jurisdiction, setJurisdiction] = useState(initial?.jurisdiction ?? "");
 	const [description, setDescription] = useState(initial?.description ?? "");
-	const [nameErr, setNameErr] = useState<string | null>(null);
-	const [pctErr, setPctErr] = useState<string | null>(null);
+	const fid = useId();
+	const formRef = useRef<HTMLFormElement>(null);
+	const fieldErrors = useMemo(() => {
+		const out: FieldErrors = {};
+		if (!name.trim()) out.name = "Required";
+		const rateVal = parseFloat(pct);
+		if (isNaN(rateVal) || rateVal < 0 || rateVal > 100) out.pct = "Must be 0–100";
+		return out;
+	}, [name, pct]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors, () => formRef.current);
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
-		let valid = true;
-		if (!name.trim()) {
-			setNameErr("Name is required.");
-			valid = false;
-		}
-		const rateVal = parseFloat(pct);
-		if (isNaN(rateVal) || rateVal < 0 || rateVal > 100) {
-			setPctErr("Enter a rate between 0 and 100.");
-			valid = false;
-		}
-		if (!valid) return;
+		if (!attempt()) return;
 
 		onSubmit({
 			name: name.trim(),
@@ -78,38 +80,58 @@ function RateFormModal({ mode, initial, isPending, error, onSubmit, onClose }: R
 						<X size={14} />
 					</button>
 				</div>
-				<form onSubmit={handleSubmit} className="px-5 py-5 space-y-4">
+				<form ref={formRef} onSubmit={handleSubmit} noValidate className="px-5 py-5 space-y-4">
 					{/* Name */}
 					<div>
-						<label className={labelBase}>Name <span className="text-error-text">*</span></label>
+						<FieldLabel
+							htmlFor={`${fid}-name`}
+							messageId={`${fid}-name-msg`}
+							error={errors.name}
+							required
+							className={labelBase}
+						>
+							Name
+						</FieldLabel>
 						<input
+							id={`${fid}-name`}
 							type="text"
 							value={name}
-							onChange={(e) => { setName(e.target.value); if (e.target.value.trim()) setNameErr(null); }}
-							className={`${inputBase} ${nameErr ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+							onChange={(e) => setName(e.target.value)}
+							aria-invalid={!!errors.name}
+							aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+							className={`${inputBase} ${errors.name ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 							placeholder="e.g. Sales Tax"
 							autoFocus
 						/>
-						{nameErr && <p className="mt-1 text-xs text-error-text">{nameErr}</p>}
 					</div>
 
 					{/* Rate % */}
 					<div>
-						<label className={labelBase}>Rate % <span className="text-error-text">*</span></label>
+						<FieldLabel
+							htmlFor={`${fid}-pct`}
+							messageId={`${fid}-pct-msg`}
+							error={errors.pct}
+							required
+							className={labelBase}
+						>
+							Rate %
+						</FieldLabel>
 						<div className="relative">
 							<input
+								id={`${fid}-pct`}
 								type="number"
 								step="any"
 								min="0"
 								max="100"
 								value={pct}
-								onChange={(e) => { setPct(e.target.value); setPctErr(null); }}
-								className={`${inputBase} pr-7 ${pctErr ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+								onChange={(e) => setPct(e.target.value)}
+								aria-invalid={!!errors.pct}
+								aria-describedby={describedBy(`${fid}-pct-msg`, errors.pct)}
+								className={`${inputBase} pr-7 ${errors.pct ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 								placeholder="6.5"
 							/>
 							<span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-text-muted">%</span>
 						</div>
-						{pctErr && <p className="mt-1 text-xs text-error-text">{pctErr}</p>}
 					</div>
 
 					{/* Jurisdiction */}
@@ -136,29 +158,26 @@ function RateFormModal({ mode, initial, isPending, error, onSubmit, onClose }: R
 						/>
 					</div>
 
-					{error && (
-						<div className="rounded-md border border-error-border bg-error-bg px-3 py-2">
-							<p className="text-xs text-error-text">{error}</p>
+					<div className="flex items-center justify-between gap-3 pt-1">
+						<FormFooterError message={error} />
+						<div className="flex shrink-0 items-center gap-2">
+							<button
+								type="button"
+								onClick={onClose}
+								disabled={isPending}
+								className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised disabled:opacity-50"
+							>
+								Cancel
+							</button>
+							<button
+								type="submit"
+								disabled={isPending}
+								className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								{isPending && <Loader2 size={12} className="animate-spin" />}
+								{isPending ? "Saving…" : mode === "create" ? "Add Rate" : "Save Changes"}
+							</button>
 						</div>
-					)}
-
-					<div className="flex items-center justify-end gap-2 pt-1">
-						<button
-							type="button"
-							onClick={onClose}
-							disabled={isPending}
-							className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised disabled:opacity-50"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={isPending}
-							className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-						>
-							{isPending && <Loader2 size={12} className="animate-spin" />}
-							{isPending ? "Saving…" : mode === "create" ? "Add Rate" : "Save Changes"}
-						</button>
 					</div>
 				</form>
 			</div>
@@ -197,7 +216,7 @@ export default function TaxRatesTab({ showInactive }: TaxRatesTabProps) {
 			setShowAddModal(false);
 			showFeedback("success", "Tax rate added.");
 		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : "Failed to create tax rate.");
+			setMutationError(errorMessage(err, "Failed to create tax rate."));
 		}
 	};
 
@@ -209,7 +228,7 @@ export default function TaxRatesTab({ showInactive }: TaxRatesTabProps) {
 			setEditingRate(null);
 			showFeedback("success", "Tax rate updated.");
 		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : "Failed to update tax rate.");
+			setMutationError(errorMessage(err, "Failed to update tax rate."));
 		}
 	};
 
@@ -226,7 +245,7 @@ export default function TaxRatesTab({ showInactive }: TaxRatesTabProps) {
 			setDeactivateWarning(null);
 			showFeedback("success", "Tax rate deactivated.");
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : "Failed to deactivate.";
+			const msg = errorMessage(err, "Failed to deactivate.");
 			// 409 conflict — rate is in use by a group
 			setDeactivateWarning(msg);
 		}

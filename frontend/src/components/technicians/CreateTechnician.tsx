@@ -1,15 +1,18 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { Link } from "react-router-dom";
 import { isAxiosError } from "axios";
-import type { ZodError } from "zod";
 import { CreateTechnicianSchema, type CreateTechnicianInput } from "../../types/technicians";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import PasswordSetField from "../ui/forms/PasswordSetField";
 import DatePicker from "../ui/DatePicker";
 import { useOrgRolesQuery } from "../../hooks/useOrgRoles";
 import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FIELD_INVALID, FieldLabel, describedBy } from "../ui/forms/FormField";
+import { useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
 import { errorMessage } from "../../util/util";
 import { usePermission } from "../../hooks/usePermission";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface CreateTechnicianProps {
 	isModalOpen: boolean;
@@ -17,16 +20,12 @@ interface CreateTechnicianProps {
 	createTechnician: (input: CreateTechnicianInput) => Promise<string>;
 }
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL =
-	"block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-
 const CreateTechnician = ({
 	isModalOpen,
 	setIsModalOpen,
 	createTechnician,
 }: CreateTechnicianProps) => {
+	const fid = useId();
 	const [name, setName] = useState("");
 	const [email, setEmail] = useState("");
 	const [phone, setPhone] = useState("");
@@ -39,12 +38,12 @@ const CreateTechnician = ({
 	const [organizationRoleId, setOrganizationRoleId] = useState<string | null>(null);
 	const [costRate, setCostRate] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
-
-	
 
 	const { data: roles } = useOrgRolesQuery();
-	const technicianRoles = useMemo(() => (roles ?? []).filter((r) => r.base_tier === "technician"), [roles]);
+	const technicianRoles = useMemo(
+		() => (roles ?? []).filter((r) => r.base_tier === "technician"),
+		[roles]
+	);
 
 	useEffect(() => {
 		if (isModalOpen && technicianRoles.length > 0 && organizationRoleId === null) {
@@ -57,34 +56,9 @@ const CreateTechnician = ({
 	const [seatLimit, setSeatLimit] = useState(false);
 	const canRequestSeats = usePermission("manage_organization");
 	const canManageRoles = usePermission("manage_roles");
-	
-	const resetForm = useCallback(() => {
-		setName("");
-		setEmail("");
-		setPhone("");
-		setTitle("");
-		setDescription("");
-		setHireDate(new Date());
-		setErrors(null);
-		setPassword("");
-		setChoosePassword(false);
-		setOrganizationRoleId(null);
-		setSubmitError(null);
-		setSeatLimit(false);
-		setCostRate("");
-	}, []);
 
-	useEffect(() => {
-		if (!isModalOpen) {
-			resetForm();
-			setIsLoading(false);
-		}
-	}, [isModalOpen, resetForm]);
-
-	const invokeCreate = async () => {
-		if (isLoading) return;
-
-		const newTechnician: CreateTechnicianInput = {
+	const newTechnician = useMemo<CreateTechnicianInput>(
+		() => ({
 			name: name.trim(),
 			email: email.trim(),
 			phone: phone.trim(),
@@ -95,15 +69,54 @@ const CreateTechnician = ({
 			cost_rate: costRate.trim() === "" ? null : Number(costRate),
 			status,
 			hire_date: hireDate,
-		};
+		}),
+		[
+			name,
+			email,
+			phone,
+			choosePassword,
+			password,
+			title,
+			description,
+			organizationRoleId,
+			costRate,
+			status,
+			hireDate,
+		]
+	);
+	const fieldErrors = useMemo(() => {
+		const parsed = CreateTechnicianSchema.safeParse(newTechnician);
+		return parsed.success ? {} : zodFieldErrors(parsed.error);
+	}, [newTechnician]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
 
-		const parseResult = CreateTechnicianSchema.safeParse(newTechnician);
-		if (!parseResult.success) {
-			setErrors(parseResult.error);
-			return;
+	const resetForm = useCallback(() => {
+		setName("");
+		setEmail("");
+		setPhone("");
+		setTitle("");
+		setDescription("");
+		setHireDate(new Date());
+		resetErrors();
+		setPassword("");
+		setChoosePassword(false);
+		setOrganizationRoleId(null);
+		setSubmitError(null);
+		setSeatLimit(false);
+		setCostRate("");
+	}, [resetErrors]);
+
+	useEffect(() => {
+		if (!isModalOpen) {
+			resetForm();
+			setIsLoading(false);
 		}
+	}, [isModalOpen, resetForm]);
 
-		setErrors(null);
+	const invokeCreate = async () => {
+		if (isLoading) return;
+		if (!attempt()) return;
+
 		setSubmitError(null);
 		setSeatLimit(false);
 		setIsLoading(true);
@@ -112,45 +125,43 @@ const CreateTechnician = ({
 			setIsModalOpen(false);
 			resetForm();
 		} catch (error) {
-			setSubmitError(errorMessage(error, "Couldn't add the technician. Try again."));
-			setSeatLimit(isAxiosError(error) && error.response?.data?.error?.code === "SEAT_LIMIT_REACHED");
+			setSubmitError(
+				errorMessage(error, "Couldn't add the technician. Try again.")
+			);
+			setSeatLimit(
+				isAxiosError(error) &&
+					error.response?.data?.error?.code === "SEAT_LIMIT_REACHED"
+			);
 		} finally {
 			setIsLoading(false);
 		}
 	};
 
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (fieldErrors.length === 0) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p
-						key={idx}
-						className="text-error-text text-xs leading-tight"
-					>
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
-	};
+	const inputProps = (key: string) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!errors[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, errors[key]),
+		className: `${INPUT} ${errors[key] ? FIELD_INVALID : ""}`,
+	});
+	const labelProps = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: errors[key],
+		className: LABEL,
+	});
 
-	const isFormValid = useMemo(
-		() =>
-			!!(
-				name.trim() &&
-				email.trim() &&
-				phone.trim() &&
-				title.trim() &&
-				(!choosePassword || password.trim())
-			),
-		[name, email, phone, title, choosePassword, password]
-	);
-
-	const formContent = useMemo(
-		() => (
+	return (
+		<FormWizardContainer
+			title="Create Technician"
+			steps={[]}
+			currentStep={1}
+			visitedSteps={new Set([1])}
+			isLoading={isLoading}
+			isOpen={isModalOpen}
+			onClose={() => setIsModalOpen(false)}
+			onSubmit={invokeCreate}
+			submitLabel="Create Technician"
+		>
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 				<FormErrorBanner message={submitError} className="mb-2" />
 				{seatLimit && canRequestSeats && (
@@ -163,58 +174,62 @@ const CreateTechnician = ({
 				)}
 				{/* Name */}
 				<div className="min-w-0">
-					<label className={LABEL}>Full Name *</label>
+					<FieldLabel {...labelProps("name")} required>
+						Full Name
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="Full Name"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...inputProps("name")}
 					/>
-					<ErrorDisplay path="name" />
 				</div>
 
 				{/* Email + Phone */}
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 					<div className="min-w-0">
-						<label className={LABEL}>Email *</label>
+						<FieldLabel {...labelProps("email")} required>
+							Email
+						</FieldLabel>
 						<input
 							type="email"
 							placeholder="email@example.com"
 							value={email}
 							onChange={(e) => setEmail(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("email")}
 						/>
-						<ErrorDisplay path="email" />
 					</div>
 					<div className="min-w-0">
-						<label className={LABEL}>Phone *</label>
+						<FieldLabel {...labelProps("phone")} required>
+							Phone
+						</FieldLabel>
 						<input
 							type="tel"
 							placeholder="(555) 123-4567"
 							value={phone}
 							onChange={(e) => setPhone(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("phone")}
 						/>
-						<ErrorDisplay path="phone" />
 					</div>
 				</div>
 
 				{/* Title */}
 				<div className="min-w-0">
-					<label className={LABEL}>Title *</label>
+					<FieldLabel {...labelProps("title")} required>
+						Title
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="e.g. Senior Technician"
 						value={title}
 						onChange={(e) => setTitle(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...inputProps("title")}
 					/>
-					<ErrorDisplay path="title" />
 				</div>
 
 				{/* Description */}
@@ -234,33 +249,50 @@ const CreateTechnician = ({
 					{canManageRoles && (
 						<div className="min-w-0">
 							<label className={LABEL}>Role</label>
-							<select
+							<Dropdown
 								value={organizationRoleId ?? ""}
-								onChange={(e) => setOrganizationRoleId(e.target.value || null)}
-								className={INPUT}
+								onChange={(v) => setOrganizationRoleId(
+										v ||
+											null
+									)}
 								disabled={isLoading}
-							>
-								<option value="">— No Role —</option>
-								{technicianRoles.map((r) => (
-									<option key={r.id} value={r.id}>{r.name}</option>
-								))}
-							</select>
+								entries={
+									<>
+										<option value="">
+											— No Role —
+										</option>
+										{technicianRoles.map((r) => (
+											<option
+												key={r.id}
+												value={r.id}
+											>
+												{r.name}
+											</option>
+										))}
+									</>
+								}
+							/>
 						</div>
 					)}
 					<div className="min-w-0">
-						<label className={LABEL}>Hourly Cost</label>
+						<FieldLabel {...labelProps("cost_rate")}>
+							Hourly Cost
+						</FieldLabel>
 						<input
 							type="number"
 							step="any"
 							min="0"
 							placeholder="Not set"
 							value={costRate}
-							onChange={(e) => setCostRate(e.target.value)}
-							className={INPUT}
+							onChange={(e) =>
+								setCostRate(e.target.value)
+							}
 							disabled={isLoading}
+							{...inputProps("cost_rate")}
 						/>
 						<p className="mt-0.5 text-xs text-text-tertiary">
-							Fully-burdened hourly cost (wage + tax + benefits). Not the billing rate.
+							Fully-burdened hourly cost (wage + tax +
+							benefits). Not the billing rate.
 						</p>
 					</div>
 					<div className="min-w-0">
@@ -285,29 +317,9 @@ const CreateTechnician = ({
 					onPasswordChange={setPassword}
 					disabled={isLoading}
 					description="Otherwise the user sets one from their invite email"
-					errorMessages={errors?.issues
-						.filter((e) => e.path[0] === "password")
-						.map((e) => e.message)}
+					error={errors.password}
 				/>
 			</div>
-		),
-		[name, email, phone, title, description, hireDate, isLoading, errors, choosePassword, password, organizationRoleId, technicianRoles, submitError, seatLimit, canRequestSeats, costRate]
-	);
-
-	return (
-		<FormWizardContainer
-			title="Create Technician"
-			steps={[]}
-			currentStep={1}
-			visitedSteps={new Set([1])}
-			isLoading={isLoading}
-			isOpen={isModalOpen}
-			onClose={() => setIsModalOpen(false)}
-			onSubmit={invokeCreate}
-			canGoNext={isFormValid}
-			submitLabel="Create Technician"
-		>
-			{formContent}
 		</FormWizardContainer>
 	);
 };

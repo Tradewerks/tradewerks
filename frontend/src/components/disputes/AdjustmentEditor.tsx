@@ -1,9 +1,11 @@
+import { useId } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { formatCurrency } from "../../util/util";
+import { FieldError, FIELD_INVALID } from "../ui/forms/FormField";
 import {
 	blankAdjustmentLine,
 	draftFromLineItem,
-	draftRowError,
+	draftRowIssue,
 	draftTotal,
 	isPristineBlank,
 	netAdjustment,
@@ -50,6 +52,7 @@ export default function AdjustmentEditor({
 	// D4: with one target the server attributes silently; with several the
 	// dispatcher must pick, or attributeAdjustmentLines 422s the whole submit.
 	const requireAttribution = attributionTargets.length > 1;
+	const fid = useId();
 
 	const patch = (key: string, next: Partial<AdjustmentDraft>) =>
 		onChange(drafts.map((row) => (row.key === key ? { ...row, ...next } : row)));
@@ -144,7 +147,20 @@ export default function AdjustmentEditor({
 				<div className="space-y-2.5">
 					{drafts.map((row, index) => {
 						const total = draftTotal(row);
-						const error = draftRowError(row, requireAttribution);
+						// The untouched starter row isn't wrong yet, just empty.
+						const issue = isPristineBlank(row)
+							? null
+							: draftRowIssue(row, requireAttribution);
+						const msgId = `${fid}-${row.key}-msg`;
+						const invalid = (field: string) =>
+							issue?.field === field
+								? {
+										"aria-invalid": true as const,
+										"aria-describedby": msgId,
+									}
+								: {};
+						const invalidClass = (field: string) =>
+							issue?.field === field ? FIELD_INVALID : "";
 						const currentTarget =
 							row.sourceVisitId != null
 								? `visit:${row.sourceVisitId}`
@@ -211,14 +227,16 @@ export default function AdjustmentEditor({
 											)
 										}
 										aria-label={`Line ${index + 1} description`}
+										{...invalid("name")}
 										placeholder="The client will see this"
-										className={`min-w-0 flex-1 ${FIELD}`}
+										className={`min-w-0 flex-1 ${FIELD} ${invalidClass("name")}`}
 									/>
 									<input
 										type="number"
 										step="any"
 										min="0"
 										aria-label={`Line ${index + 1} quantity`}
+										{...invalid("quantity")}
 										value={row.quantity}
 										onChange={(e) =>
 											patch(
@@ -230,13 +248,14 @@ export default function AdjustmentEditor({
 												}
 											)
 										}
-										className={`w-14 flex-shrink-0 text-right tabular-nums ${FIELD}`}
+										className={`w-14 flex-shrink-0 text-right tabular-nums ${FIELD} ${invalidClass("quantity")}`}
 									/>
 									<input
 										type="number"
 										step="0.01"
 										min="0"
 										aria-label={`Line ${index + 1} unit price`}
+										{...invalid("unitPrice")}
 										value={
 											row.unitPrice
 										}
@@ -250,7 +269,7 @@ export default function AdjustmentEditor({
 												}
 											)
 										}
-										className={`w-24 flex-shrink-0 text-right tabular-nums ${FIELD}`}
+										className={`w-24 flex-shrink-0 text-right tabular-nums ${FIELD} ${invalidClass("unitPrice")}`}
 									/>
 									<span
 										aria-live="polite"
@@ -286,35 +305,44 @@ export default function AdjustmentEditor({
 
 								{/* Provenance, not decoration: a seeded row and a
 								    hand-typed one are taxed and attributed
-								    differently and used to look identical. */}
-								<p className="mt-1 pl-[116px] text-xs text-text-muted">
-									{row.originName != null ? (
-										<>
-											{row.kind ===
-											"credit"
-												? "Credits "
-												: "Charges against "}
-											{
-												row.originName
-											}
-											{row.originTaxGroupName !=
-												null &&
-												` · tax group ${row.originTaxGroupName}`}
-											{(row.sourceJobId !=
-												null ||
-												row.sourceVisitId !=
-													null) &&
-												" · keeps its job link"}
-										</>
+								    differently and used to look identical. A row
+								    error takes this same slot so the editor never
+								    shifts when one appears. */}
+								<div className="mt-1 flex min-h-4 min-w-0 pl-[116px]">
+									{issue ? (
+										<FieldError id={msgId}>
+											{issue.message}
+										</FieldError>
 									) : (
-										"Manual line · uses the default tax group, not linked to a job"
+										<p className="min-w-0 text-xs leading-4 text-text-muted">
+											{row.originName != null ? (
+												<>
+													{row.kind ===
+													"credit"
+														? "Credits "
+														: "Charges against "}
+													{row.originName}
+													{row.originTaxGroupName !=
+														null &&
+														` · tax group ${row.originTaxGroupName}`}
+													{(row.sourceJobId !=
+														null ||
+														row.sourceVisitId !=
+															null) &&
+														" · keeps its job link"}
+												</>
+											) : (
+												"Manual line · uses the default tax group, not linked to a job"
+											)}
+										</p>
 									)}
-								</p>
+								</div>
 
 								{requireAttribution && (
 									<div className="mt-1 pl-[116px]">
 										<select
 											aria-label={`Line ${index + 1} job or visit`}
+											{...invalid("target")}
 											value={currentTarget}
 											onChange={(e) =>
 												patchTarget(
@@ -322,7 +350,7 @@ export default function AdjustmentEditor({
 													e.target.value
 												)
 											}
-											className={`${FIELD} w-full max-w-xs`}
+											className={`${FIELD} w-full max-w-xs ${invalidClass("target")}`}
 										>
 											<option value="">
 												Which job or visit does this
@@ -340,11 +368,6 @@ export default function AdjustmentEditor({
 									</div>
 								)}
 
-								{error != null && (
-									<p className="mt-0.5 pl-[116px] text-xs text-error-text">
-										{error}
-									</p>
-								)}
 							</div>
 						);
 					})}
