@@ -248,6 +248,8 @@ const app = express();
 app.disable("x-powered-by");
 app.use((_req, res, next) => {
 	res.setHeader("Cache-Control", "no-store, no-cache");
+	if (process.env.NODE_ENV === "production")
+		res.setHeader("Strict-Transport-Security", "max-age=86400");
 	next();
 });
 const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
