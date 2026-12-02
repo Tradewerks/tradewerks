@@ -39,16 +39,16 @@ interface QBImportInvoice {
 	PrivateNote?: string;
 	TxnTaxDetail?: { TotalTax?: number | string };
 	Line?: Array<{
-			Amount?: number | string;
-			DetailType?: string;
-			Description?: string;
-			LineNum?: number;
-			SalesItemLineDetail?: {
-					Qty?: number | string;
-					UnitPrice?: number | string;
-					ItemRef?: { value?: string; name?: string };
-					TaxCodeRef?: { value?: string };
-			};
+		Amount?: number | string;
+		DetailType?: string;
+		Description?: string;
+		LineNum?: number;
+		SalesItemLineDetail?: {
+			Qty?: number | string;
+			UnitPrice?: number | string;
+			ItemRef?: { value?: string; name?: string };
+			TaxCodeRef?: { value?: string };
+		};
 	}>;
 }
 
@@ -478,6 +478,7 @@ async function doPushInvoice(
 	const invoice = await sdb.invoice.findFirst({
 		where: { id: invoiceId },
 		include: invoiceForQBInclude(accountId),
+		omit: { account_id: false }
 	});
 	if (!invoice) throw new Error("Invoice not found");
 	// Pushed as a document, a Void invoice would create or reopen a live,

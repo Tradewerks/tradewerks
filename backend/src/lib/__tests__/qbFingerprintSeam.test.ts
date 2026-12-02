@@ -19,6 +19,7 @@ vi.mock("../../services/quickbooksService.js", () => ({
 	qbFetch: vi.fn(),
 	getOrgRealmId: vi.fn(async () => "realm-now"),
 	isQBConnected: vi.fn(async () => true),
+	readRealm: (stored: string) => stored,
 }));
 vi.mock("../../services/qb/qbCustomers.js", () => ({ ensureQBCustomerForClient: vi.fn() }));
 vi.mock("../../services/qb/qbItems.js", () => ({

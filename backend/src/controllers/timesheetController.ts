@@ -1,5 +1,5 @@
 import z, { ZodError } from "zod";
-import type { Prisma, technician_shift } from "../../generated/prisma/client.js";
+import type { Prisma, technician_shift as ShiftRow } from "../../generated/prisma/client.js";
 import { getScopedDb, type UserContext } from "../lib/context.js";
 import { isClientMessage } from "../types/responses.js";
 import { localDateString, weekRangeIn, weekStartOf } from "../lib/dayRange.js";
@@ -30,6 +30,9 @@ const logCrumbs = (day: string, note?: string) => ({
     _day: { old: null, new: day },
     ...(note && { _note: { old: null, new: note } }),
 });
+
+// account_id is globally omitted (db.ts SECRET_FIELD_OMIT).
+type technician_shift = Omit<ShiftRow, "account_id">;
 
 type ShiftEdit = Exclude<Awaited<ReturnType<typeof checkShiftEdit>>, { err: string }>;
 

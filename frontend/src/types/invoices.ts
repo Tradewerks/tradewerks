@@ -317,7 +317,8 @@ export interface Invoice extends PricingBreakdown, TaxProvenance {
 	qb_diverged_at?: string | null;
 	/** Comma-joined QbDivergenceReason values; read through parseQbDivergenceReasons. */
 	qb_diverged_reason?: string | null;
-	account_id?: string | null;
+	/** Synced to the QuickBooks company connected now (server-computed; list + detail GET only). */
+	qb_current_realm?: boolean;
 
 	// Relations
 	client?: (ClientDetailsProps["client"] & { id: string; is_tax_exempt?: boolean; tax_group_id?: string | null }) | null;

@@ -14,6 +14,8 @@ export default function SSOCompletePage() {
 		ran.current = true;
 
 		const code = new URLSearchParams(window.location.search).get("code");
+		// Drop ?code= from the address bar and history so it can't leak.
+		window.history.replaceState(window.history.state, "", window.location.pathname);
 		if (!code) {
 			navigate("/login?sso=error", { replace: true });
 			return;

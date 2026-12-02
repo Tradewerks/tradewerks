@@ -175,8 +175,9 @@ export const getInvoicesPage = async (
 	extras: ReturnType<typeof parseInvoiceListExtras>,
 ) => {
 	const sdb = getScopedDb(organizationId);
+	const status = await getQBStatus(organizationId);
 	const qbWhere = extras.qb
-		? qbViewWhere(await getQBStatus(organizationId), extras.qb)
+		? qbViewWhere(status, extras.qb)
 		: undefined;
 	const where: Prisma.invoiceWhereInput = {
 		...(parsed.status && { status: { in: parsed.status } }),
@@ -194,6 +195,10 @@ export const getInvoicesPage = async (
 			{ memo: containsInsensitive(term) },
 		]),
 	};
+	const withRealm = <T extends { account_id: string }>({ account_id, ...row }: T) => ({
+		...row,
+		qb_current_realm: status.connected && account_id === status.realmId,
+	});
 	if (extras.explicitSort) {
 		const [rows, total] = await Promise.all([
 			sdb.invoice.findMany({
@@ -205,7 +210,7 @@ export const getInvoicesPage = async (
 			}),
 			sdb.invoice.count({ where }),
 		]);
-		return { rows, total };
+		return { rows: rows.map(withRealm), total };
 	}
 	// Default order puts overdue invoices ahead of everything, whatever their status.
 	// That is not one orderBy, so the page is cut from the overdue set first and
@@ -239,7 +244,8 @@ export const getInvoicesPage = async (
 				})
 			: [],
 	]);
-	return { rows: [...overdueRows, ...restRows], total };
+	const rows = [...overdueRows, ...restRows].map(withRealm);
+	return { rows, total };
 };
 
 /**
@@ -300,6 +306,7 @@ export const getInvoiceById = async (id: string, organizationId: string) => {
 	return await sdb.invoice.findFirst({
 		where: { id },
 		include: invoiceInclude,
+		omit: { account_id: false },
 	});
 };
 
@@ -359,7 +366,7 @@ export const getInvoiceDetail = async (id: string, organizationId: string) => {
 	const invoice = await getInvoiceById(id, organizationId);
 	if (!invoice) return null;
 	const sdb = getScopedDb(organizationId);
-	const [lineage, unlinked_sources, parentJob] = await Promise.all([
+	const [lineage, unlinked_sources, parentJob, status] = await Promise.all([
 		resolveDocumentLineage("invoice", id, organizationId),
 		resolveUnlinkedLineSources(invoice, organizationId),
 		// The job recompute takes a kept rate from (recomputeDocumentTotals loadDocument).
@@ -368,12 +375,15 @@ export const getInvoiceDetail = async (id: string, organizationId: string) => {
 			orderBy: { created_at: "asc" },
 			select: { tax_snapshot: true },
 		}),
+		getQBStatus(organizationId),
 	]);
+	const { account_id, ...rest } = invoice;
 	return {
-		...invoice,
+		...rest,
 		lineage,
 		unlinked_sources,
 		parent_tax_snapshot: parentJob?.tax_snapshot ?? null,
+		qb_current_realm: status.connected && account_id === status.realmId,
 	};
 };
 
@@ -1219,6 +1229,7 @@ export const deleteInvoicePayment = async (
 
 			const payment = await tx.invoice_payment.findFirst({
 				where: { id: paymentId, invoice_id: invoiceId },
+				omit: { account_id: false },
 			});
 			if (!payment) return { err: "Payment not found" };
 

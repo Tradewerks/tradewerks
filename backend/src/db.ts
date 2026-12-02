@@ -26,6 +26,17 @@ export const SECRET_FIELD_OMIT = {
 		password: true,
 		invite_token_hash: true,
 	},
+	// QuickBooks realm IDs (Intuit: never exposed to the browser).
+	invoice: { account_id: true },
+	invoice_payment: { account_id: true },
+	purchase: { account_id: true },
+	field_purchase: { account_id: true },
+	technician_shift: { account_id: true },
+	visit_tech_time_entry: { account_id: true },
+	client_external_mapping: { account_id: true },
+	item_external_mapping: { account_id: true },
+	supplier_external_mapping: { account_id: true },
+	technician_external_mapping: { account_id: true },
 } as const;
 
 const createClient = () =>

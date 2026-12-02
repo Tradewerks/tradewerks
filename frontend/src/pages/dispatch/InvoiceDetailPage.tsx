@@ -91,7 +91,6 @@ import {
 import ChangeHistory from "../../components/activity/ChangeHistory";
 import LifecycleRecord from "../../components/lifecycle/LifecycleRecord";
 import ActivityPanel from "../../components/detail/ActivityPanel";
-import { isCurrentQbRealm } from "../../lib/qbRealm";
 
 // The same two tabs as QUOTE_TABS, in the same order. Line items stay in
 // Overview because they are what a dispatcher opens the document to read;
@@ -495,7 +494,7 @@ export default function InvoiceDetailPage() {
 
 	// ── QuickBooks sync state (shared by header badge + toolbar action + menu) ──
 	const qbConnected = !!qbStatus?.connected;
-	const qbInThisRealm = isCurrentQbRealm(invoice.account_id, qbStatus);
+	const qbInThisRealm = invoice.qb_current_realm;
 	const qbSynced = qbInThisRealm && invoice.qb_sync_status === "synced";
 	const qbFailed = qbInThisRealm && invoice.qb_sync_status === "failed";
 	const qbTaxMismatch = qbInThisRealm && invoice.qb_sync_status === "tax_mismatch";

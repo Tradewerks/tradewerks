@@ -42,7 +42,7 @@ export type InvoiceListRow = Pick<
 	| "qb_sync_status"
 	| "qb_diverged_at"
 	| "qb_diverged_reason"
-	| "account_id"
+	| "qb_current_realm"
 > & { client?: { id: string; name: string } | null };
 
 export const getInvoicesPage = async (

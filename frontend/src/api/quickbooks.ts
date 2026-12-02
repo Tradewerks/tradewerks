@@ -23,8 +23,8 @@ import type {
 } from "../types/quickbooks";
 import type { Supplier } from "../types/suppliers";
  
-export const getQBStatus = async (): Promise<{ connected: boolean; realmId?: string }> => {
-    const response = await api.get<ApiResponse<{ connected: boolean; realmId?: string }>>(`/integrations/quickbooks/connection`);
+export const getQBStatus = async (): Promise<{ connected: boolean; }> => {
+    const response = await api.get<ApiResponse<{ connected: boolean; }>>(`/integrations/quickbooks/connection`);
     return response.data.data || { connected: false };
 };
 

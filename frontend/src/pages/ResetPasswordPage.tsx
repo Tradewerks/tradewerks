@@ -7,13 +7,20 @@ import { Circle, CircleCheck, Clock } from "lucide-react";
 
 export default function ResetPasswordPage() {
 	const [searchParams] = useSearchParams();
-	const token = searchParams.get("token");
-	const role = searchParams.get("role");
+	// Read once: the URL is cleaned right after, and later renders must keep the values.
+	const [{ token, role }] = useState(() => ({
+		token: searchParams.get("token"),
+		role: searchParams.get("role"),
+	}));
 	const [status, setStatus] = useState<"checking" | "input" | "loading" | "expired" | "invalid">("checking");
 	const navigate = useNavigate();
 	const [newPassword, setNewPassword] = useState("");
 	const [confirmPassword, setConfirmPassword] = useState("");
 	const [errorMessage, setErrorMessage] = useState("");
+	
+	useEffect(() => {
+		window.history.replaceState(window.history.state, "", window.location.pathname);
+	}, []);
 
 	const checkToken = useCallback(() => {
 		if (!token || !role) {
@@ -21,10 +28,10 @@ export default function ResetPasswordPage() {
 			return;
 		}
 		checkResetTokenCall(token, role)
-			.then((s) => setStatus(s === "valid" ? "input" : s))
-			.catch(() => setStatus("invalid"));
+		.then((s) => setStatus(s === "valid" ? "input" : s))
+		.catch(() => setStatus("invalid"));
 	}, [token, role]);
-
+	
 	useEffect(checkToken, [checkToken]);
 
 	const handleSubmit = async (e: React.FormEvent) => {

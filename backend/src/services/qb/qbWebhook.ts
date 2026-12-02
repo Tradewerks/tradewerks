@@ -1,7 +1,7 @@
 import { isModuleOn } from "../entitlementService.js";
 import crypto from "crypto";
 import { db } from "../../db.js";
-import { isQBConnected } from "../quickbooksService.js";
+import { isQBConnected, realmHash } from "../quickbooksService.js";
 import { logExternalSync } from "./qbSyncLog.js";
 import { handleInboundPaymentEvent } from "./qbPayments.js";
 import type { Request, Response } from "express";
@@ -19,14 +19,15 @@ export function verifyQBWebhookSignature(rawBody?: Buffer, signature?: string): 
 async function processQBNotifications(body: any) {
     for (const notification of body?.eventNotifications ?? []){
         const realmId = notification.realmId;
-        const org = await db.organization.findFirst({ where: { qb_realm_id: realmId } });
+        if (typeof realmId !== "string") continue;
+        const org = await db.organization.findFirst({ where: { qb_realm_id_hash: realmHash(realmId) } });
         if (!org) {
             await logExternalSync({ 
                 provider: "quickbooks",
                 entity_type: "payment",
-                external_id: realmId,
+                external_id: realmHash(realmId),
                 action: "webhook_skipped_no_org",
-                payload: {realmId},
+                payload: {},
             });
             continue;
         }
@@ -35,9 +36,9 @@ async function processQBNotifications(body: any) {
             await logExternalSync({ 
                 provider: "quickbooks",
                 entity_type: "payment",
-                external_id: realmId,
+                external_id: realmHash(realmId),
                 action: "webhook_skipped_disconnected",
-                payload: {realmId},
+                payload: {},
             });
             continue;
         }

@@ -208,7 +208,8 @@ async function doPushPurchase(purchaseId: string, orgId: string): Promise<string
 
     const purchase = await sdb.purchase.findFirst({
         where: { id: purchaseId },
-        include: { lines: true }
+        include: { lines: true },
+        omit: { account_id: false },
     });
     if (!purchase) throw httpError(404, ErrorCodes.NOT_FOUND, "Purchase not found");
     if (purchase.kind !== "purchase") throw httpError(400, ErrorCodes.VALIDATION_ERROR, "Only a purchase can be pushed, not a refund");
@@ -295,7 +296,8 @@ async function doPushFieldPurchase (purchaseId: string, orgId: string): Promise<
     const sdb = getScopedDb(orgId);
     const purchase = await sdb.field_purchase.findFirst({
         where: { id: purchaseId },
-        include: { lines: true }
+        include: { lines: true },
+        omit: { account_id: false },
     });
     if (!purchase) throw httpError(404, ErrorCodes.NOT_FOUND, "Field purchase not found");
     if (purchase.kind !== "purchase") throw httpError(400, ErrorCodes.VALIDATION_ERROR, "Only purchases can be pushed, not a refund");

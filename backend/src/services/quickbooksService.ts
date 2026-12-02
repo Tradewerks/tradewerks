@@ -8,6 +8,7 @@ import { log } from "./appLogger.js";
 import { QbHttpError } from "./qb/qbHttpError.js";
 import { notifyQbDisconnected } from "./qb/qbNotify.js";
 import { decryptSecret, encryptSecret } from "./crypto.js";
+import crypto from "crypto";
 
 // ============================================================================
 // QUICKBOOKS TEMPORARILY DISABLED — integration not ready for production.
@@ -27,6 +28,14 @@ function getQBKey(): Buffer {
 		throw new Error("QB_TOKEN_ENCRYPTION_KEY must be 32 bytes (64 hex characters)");
 	}
 	return keyBuffer;
+}
+
+export function realmHash(realmId: string): string {
+	return crypto.createHmac("sha256", getQBKey()).update(realmId).digest("hex");
+}
+
+export function readRealm(stored: string) {
+	return decryptSecret(stored, getQBKey());
 }
 
 const QB_ENV = (process.env.QB_ENVIRONMENT ?? "sandbox") as "sandbox" | "production";
@@ -82,7 +91,7 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 
 	const expiresAt = org.qb_token_expires_at?.getTime() ?? 0;
 	if (org.qb_access_token && expiresAt >= Date.now() + 5 * 60 * 1000) {
-		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: org.qb_realm_id };
+		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: readRealm(org.qb_realm_id) };
 	}
 
 	try{
@@ -105,7 +114,7 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 				qb_token_expires_at: new Date(Date.now() + token.expires_in * 1000),
 			}
 		});
-		return { accessToken: token.access_token, realmId: org.qb_realm_id };
+		return { accessToken: token.access_token, realmId: readRealm(org.qb_realm_id) };
 
 	}catch (err) {
 		if (isAuthGrantExpired(err)) {
@@ -186,7 +195,8 @@ export async function handleCallback(
 		await tx.organization.update({
 			where: { id: orgId },
 			data: {
-				qb_realm_id: realmId,
+				qb_realm_id: encryptSecret(realmId, getQBKey()),
+				qb_realm_id_hash: realmHash(realmId),
 				qb_access_token: encryptSecret(token.access_token, getQBKey()),
 				qb_refresh_token: encryptSecret(token.refresh_token, getQBKey()),
 				qb_token_expires_at: new Date(Date.now() + token.expires_in * 1000),
@@ -224,7 +234,7 @@ export async function getValidToken(orgId: string): Promise<{ accessToken: strin
 	// Fast path: access token still valid for >5 minutes.
 	const expiresAt = org.qb_token_expires_at?.getTime() ?? 0;
 	if (expiresAt >= Date.now() + 5 * 60 * 1000) {
-		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: org.qb_realm_id };
+		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: readRealm(org.qb_realm_id) };
 	}
 
 	// Needs refresh — serialize per org so concurrent callers share ONE refresh
@@ -316,7 +326,7 @@ export async function getQBStatus(
 	});
 	return {
 		connected: !!(org?.qb_access_token && org.qb_realm_id),
-		realmId: org?.qb_realm_id ?? null,
+		realmId: org?.qb_realm_id ? readRealm(org.qb_realm_id) : null,
 	};
 }
 
@@ -326,6 +336,7 @@ export async function disconnectOrg(orgId: string): Promise<void> {
 		where: { id: orgId },
 		data: {
 			qb_realm_id: null,
+			qb_realm_id_hash: null,
 			qb_access_token: null,
 			qb_refresh_token: null,
 			qb_token_expires_at: null,
@@ -339,5 +350,5 @@ export async function getOrgRealmId(orgId: string): Promise<string> {
 		where: {id: orgId},
 		select: {qb_realm_id: true}
 	});
-	return org?.qb_realm_id ?? "";
+	return org?.qb_realm_id ? readRealm(org.qb_realm_id) : "";
 }
