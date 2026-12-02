@@ -1,6 +1,8 @@
 import axios, { isAxiosError } from "axios";
 import { api } from "./axiosClient";
 import type { ApiResponse } from "../types/api";
+import type { BoardResponse, BoardVisit } from "../types/board";
+import { conflictFromResponse } from "../lib/apiErrors";
 import type {
 	CreateJobInput,
 	UpdateJobInput,
@@ -15,15 +17,66 @@ import type {
 	ClockOutResult,
 	VisitStatusEvent,
 } from "../types/jobs";
+import type { ListParams, PagedResult } from "../types/paging";
+import { pagedResultFrom } from "../hooks/usePagedList";
 
 
 // ============================================
 // JOB API
 // ============================================
 
-export const getAllJobs = async (): Promise<Job[]> => {
-	const response = await api.get<ApiResponse<Job[]>>("/jobs");
+// legacy-list: CreateInvoice links a client's jobs with their visits and line items,
+// which the slim paged shape omits.
+export const getAllJobs = async (clientId?: string): Promise<Job[]> => {
+	const response = await api.get<ApiResponse<Job[]>>("/jobs", {
+		params: clientId ? { client_id: clientId } : undefined,
+	});
 	return response.data.data || [];
+};
+
+// The server's slim list row: no description, coords, visit techs or line items.
+export type JobListRow = Pick<
+	Job,
+	| "id"
+	| "job_number"
+	| "name"
+	| "status"
+	| "priority"
+	| "address"
+	| "client_id"
+	| "recurring_plan_id"
+	| "estimated_total"
+	| "actual_total"
+	| "created_at"
+	| "completed_at"
+> & {
+	client?: { id: string; name: string };
+	project?: { id: string; project_number: string; name: string } | null;
+	_count?: { visits: number };
+	// The next open visit, at most one.
+	visits?: { id: string; scheduled_start_at: Date | string; status: string }[];
+};
+
+export interface JobListExtras {
+	priority?: string[];
+	client_id?: string;
+	unattached?: boolean;
+}
+
+export const getJobsPage = async (
+	params: ListParams,
+	extras: JobListExtras = {}
+): Promise<PagedResult<JobListRow>> => {
+	const response = await api.get<ApiResponse<JobListRow[]>>("/jobs", {
+		params: {
+			...params,
+			status: params.status?.join(","),
+			priority: extras.priority?.join(","),
+			client_id: extras.client_id,
+			unattached: extras.unattached ? "true" : undefined,
+		},
+	});
+	return pagedResultFrom(response.data, params);
 };
 
 export const getJobById = async (id: string): Promise<Job> => {
@@ -72,13 +125,27 @@ export const deleteJob = async (id: string): Promise<{ message: string; id: stri
 	}
 };
 
+/** One request cancels the job and every open visit in a single transaction. */
+export const cancelJob = async (jobId: string, reason: string): Promise<Job> => {
+	const response = await api.post<ApiResponse<Job>>(`/jobs/${jobId}/cancel`, { reason });
+
+	if (!response.data.success) {
+		throw new Error(response.data.error?.message || "Failed to cancel job");
+	}
+
+	return response.data.data!;
+};
+
 // ============================================
 // JOB VISIT API
 // ============================================
 
-export const getAllJobVisits = async (): Promise<JobVisit[]> => {
-	const response = await api.get<ApiResponse<JobVisit[]>>("/job-visits");
-	return response.data.data || [];
+/** One page of the org-wide visit list, in the board's slim shape (no line items). */
+export const listJobVisits = async (params: ListParams): Promise<PagedResult<BoardVisit>> => {
+	const response = await api.get<ApiResponse<BoardVisit[]>>("/job-visits", {
+		params: { ...params, status: params.status?.join(",") },
+	});
+	return pagedResultFrom(response.data, params);
 };
 
 /** One row per job the caller is on, carrying the visit a charge would land on. */
@@ -92,20 +159,50 @@ export interface MyJobOption {
 }
 
 /**
- * The technician's own work, thin. `getAllJobVisits` returns every visit in the org
- * with client, line items and time entries attached - far too much to send a phone
- * to populate one dropdown.
+ * The technician's own work, thin: the org-wide visit list carries client, line
+ * items and time entries, far too much to send a phone to populate one dropdown.
  */
 export const getMyJobs = async (): Promise<MyJobOption[]> => {
 	const response = await api.get<ApiResponse<MyJobOption[]>>("/job-visits/mine");
 	return response.data.data || [];
 };
 
+// legacy-list: the history card reads notes, which the slim paged shape omits.
+// The legacy array is oldest first, so newest-first and the cap happen here.
 export const getClientVisitHistory = async (clientId: string, limit = 5): Promise<JobVisit[]> => {
 	const response = await api.get<ApiResponse<JobVisit[]>>("/job-visits", {
-		params: { client_id: clientId, limit, sort: "desc" },
+		params: { clientId },
+	});
+	return (response.data.data || [])
+		.sort((a, b) => new Date(b.scheduled_start_at).getTime() - new Date(a.scheduled_start_at).getTime())
+		.slice(0, limit);
+};
+
+/**
+ * The phone's visit list: the caller's own visits (with their pricing, notes and
+ * time) plus, for a caller who can accept, the unclaimed pool without pricing.
+ * The server picks the window (org-local yesterday through 14 days out) unless
+ * one is passed.
+ */
+export const getAssignedVisits = async (
+	range?: { from: string; to: string },
+	opts: { own?: boolean } = {},
+): Promise<JobVisit[]> => {
+	const response = await api.get<ApiResponse<JobVisit[]>>("/job-visits/assigned", {
+		params: { ...range, ...(opts.own && { own: "1" }) },
 	});
 	return response.data.data || [];
+};
+
+/** The Past tab: the caller's closed visits plus open ones that ended before the Mine window; newest first. */
+export const getAssignedPastVisits = async (params: {
+	page: number;
+	limit: number;
+}): Promise<PagedResult<JobVisit>> => {
+	const response = await api.get<ApiResponse<JobVisit[]>>("/job-visits/assigned", {
+		params: { scope: "past", ...params },
+	});
+	return pagedResultFrom(response.data, params);
 };
 
 export const getJobVisitById = async (id: string): Promise<JobVisit> => {
@@ -128,18 +225,19 @@ export const getJobVisitsByTechId = async (techId: string): Promise<JobVisit[]> 
 	return response.data.data || [];
 };
 
-export const getJobVisitsByDateRange = async (
-	startDate: Date,
-	endDate: Date
-): Promise<JobVisit[]> => {
-	const start = startDate.toISOString().split("T")[0]; // YYYY-MM-DD
-	const end = endDate.toISOString().split("T")[0];
-
-	const response = await api.get<ApiResponse<JobVisit[]>>(
-		`/job-visits/date-range/${start}/${end}`
-	);
-
-	return response.data.data || [];
+export const getBoard = async (
+	from: Date,
+	to: Date,
+	opts?: { includeUnscheduled?: boolean },
+): Promise<BoardResponse> => {
+	const response = await api.get<ApiResponse<BoardResponse>>("/job-visits/board", {
+		params: {
+			from: from.toISOString(),
+			to: to.toISOString(),
+			...(opts?.includeUnscheduled ? { includeUnscheduled: 1 } : {}),
+		},
+	});
+	return response.data.data ?? { visits: [], occurrences: [] };
 };
 
 export const createJobVisit = async (input: CreateJobVisitInput): Promise<JobVisit> => {
@@ -156,10 +254,33 @@ export const updateJobVisit = async (
 	id: string,
 	updates: UpdateJobVisitInput
 ): Promise<JobVisit> => {
-	const response = await api.put<ApiResponse<JobVisit>>(`/job-visits/${id}`, updates);
+	let response;
+	try {
+		response = await api.put<ApiResponse<JobVisit>>(`/job-visits/${id}`, updates);
+	} catch (err) {
+		throw conflictFromResponse(err) ?? err;
+	}
 
 	if (!response.data.success) {
 		throw new Error(response.data.error?.message || "Failed to update job visit");
+	}
+
+	return response.data.data!;
+};
+
+// The technician's only line write: quantity only, priced server-side. 0 deletes the line.
+export const updateFieldLineQuantity = async (
+	visitId: string,
+	lineItemId: string,
+	quantity: number
+): Promise<JobVisit> => {
+	const response = await api.patch<ApiResponse<JobVisit>>(
+		`/job-visits/${visitId}/field-lines/${lineItemId}`,
+		{ quantity }
+	);
+
+	if (!response.data.success) {
+		throw new Error(response.data.error?.message || "Failed to update line quantity");
 	}
 
 	return response.data.data!;
@@ -178,6 +299,22 @@ export const assignTechniciansToVisit = async (
 		throw new Error(
 			response.data.error?.message || "Failed to assign technicians to visit"
 		);
+	}
+
+	return response.data.data!;
+};
+
+export const patchVisitTechnicians = async (
+	visitId: string,
+	diff: { add?: string[]; remove?: string[] }
+): Promise<JobVisit> => {
+	const response = await api.patch<ApiResponse<JobVisit>>(
+		`/job-visits/${visitId}/technicians`,
+		diff
+	);
+
+	if (!response.data.success) {
+		throw new Error(response.data.error?.message || "Failed to update the visit's technicians");
 	}
 
 	return response.data.data!;

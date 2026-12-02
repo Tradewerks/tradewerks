@@ -43,6 +43,17 @@ export const disconnectQB = async (): Promise<void> => {
     }
 };
 
+/** divergedAt is the qb_diverged_at the page showed; the server refuses if it has moved since. */
+export const markQBInvoiceReconciled = async (invoiceId: string, divergedAt: string): Promise<void> => {
+    const response = await api.post<ApiResponse<{ reconciled: boolean }>>(
+        `/integrations/quickbooks/invoices/${invoiceId}/reconciled`,
+        { diverged_at: divergedAt },
+    );
+    if (!response.data.success) {
+        throw new Error(response.data.error?.message || "Failed to mark invoice reconciled");
+    }
+};
+
 export const syncInvoiceToQB = async (invoiceId: string): Promise<void> => {
     const response = await api.post<ApiResponse<null>>(`/integrations/quickbooks/invoices/${invoiceId}/sync`);
     if (!response.data.success) {
@@ -56,8 +67,12 @@ export const sendInvoiceEmailViaQB = async (invoiceId: string, sendTo: string)=>
     return response.data.data!;
 }
 
-export const getQBCustomers = async (): Promise<QBCustomerLite[]> => {
-    const response = await api.get<ApiResponse<QBCustomerLite[]>>("integrations/quickbooks/customers");
+export const getQBCustomers = async (
+    opts: { excludeExisting?: boolean } = {},
+): Promise<QBCustomerLite[]> => {
+    const response = await api.get<ApiResponse<QBCustomerLite[]>>("integrations/quickbooks/customers", {
+        params: opts.excludeExisting ? { exclude_existing: "1" } : undefined,
+    });
     if (response.data.error) throw new Error(response.data.error?.message || "Failed to get QB customers");
     return response.data.data!;
 }
@@ -285,7 +300,7 @@ export interface QBUnsyncedDoc {
 	type: "invoice" | "purchase" | "field_purchase" | "payment";
 	id: string;
 	label: string;
-	status: "not_synced" | "failed";
+	status: "not_synced" | "failed" | "diverged";
 	updated_at: string;
 }
 export interface QBSyncNowResult {

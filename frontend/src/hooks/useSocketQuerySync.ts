@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { socket } from "../lib/socket";
 import { qk, invalidate } from "../lib/queryKeys";
 import { ENTITLEMENTS_STALE_EVENT } from "../lib/permissionAccess";
@@ -17,19 +17,89 @@ import type {
 	JobVisitUpdatedEvent,
 	JobVisitDeletedEvent,
 	ProjectUpdatedEvent,
+	RecordChangedEvent,
+	RecordType,
 	VisitStatusEvent,
 } from "../types/socketEvents";
 
-const JOB_VISITS_KEY = ["jobVisits"] as const;
 const TECHNICIANS_KEY = ["technicians"] as const;
+// Task 11's dashboard query; invalidating a key nobody reads is a no-op.
+const DASHBOARD_TODAY_KEY = ["reports", "dashboard-today"] as const;
 const DISPUTE_ACTIVITY = /^(quote|invoice)\.dispute_(opened|resolved)$/;
+
+const invalidateKeys = (qc: QueryClient, keys: readonly (readonly unknown[])[]) => {
+	for (const queryKey of keys) qc.invalidateQueries({ queryKey });
+};
+
+// A technician's screens read the assigned windows, the job picker and the open visit
+// detail. The org-wide visit list and the dispatcher's per-tech lists are never mounted
+// there, so a visit event must not refetch them.
+const invalidateTechVisits = (qc: QueryClient) =>
+	qc.invalidateQueries({
+		predicate: ({ queryKey: k }) => k[0] === qk.visits.all[0] && k[1] !== "list" && k[1] !== "tech",
+	});
+
+const recordKeys = (
+	keys: { all: readonly unknown[]; detail: (id: string) => readonly unknown[] },
+	extra: readonly (readonly unknown[])[] = [],
+) =>
+	(qc: QueryClient, e: RecordChangedEvent) =>
+		invalidateKeys(qc, [keys.all, keys.detail(e.id), ...extra]);
+
+// invalidateQueries refetches only mounted queries by default, so a broad
+// prefix costs one request per mounted list, not one per cached key.
+export const RECORD_INVALIDATIONS: Record<
+	RecordType,
+	(qc: QueryClient, e: RecordChangedEvent) => void
+> = {
+	// ["jobs"] stays in the visit set while the board still reads job lists.
+	visit: (qc, e) =>
+		invalidateKeys(qc, [
+			qk.board.all,
+			qk.visits.all,
+			qk.jobs.all,
+			TECHNICIANS_KEY,
+			DASHBOARD_TODAY_KEY,
+			...(e.jobId ? [qk.jobs.detail(e.jobId)] : []),
+		]),
+	job: (qc) => invalidateKeys(qc, [qk.jobs.all, qk.board.all, DASHBOARD_TODAY_KEY]),
+	client: recordKeys(qk.clients),
+	request: recordKeys(qk.requests, [DASHBOARD_TODAY_KEY]),
+	quote: recordKeys(qk.quotes, [DASHBOARD_TODAY_KEY]),
+	invoice: recordKeys(qk.invoices),
+	recurring_plan: recordKeys(qk.recurringPlans, [qk.board.all, DASHBOARD_TODAY_KEY]),
+};
+
+// A technician's screens read only visit keys (assigned windows, job picker, open
+// detail), all under ["jobVisits"]; only mounted ones refetch.
+// They never mount the board or job lists, so those are left alone.
+const TECH_RECORD_INVALIDATIONS: Partial<typeof RECORD_INVALIDATIONS> = {
+	visit: invalidateTechVisits,
+	job: invalidateTechVisits,
+};
+
+// Events emitted while disconnected are lost for good; refetch whatever is on screen.
+const RECONNECT_KEYS = [
+	qk.board.all,
+	qk.visits.all,
+	qk.jobs.all,
+	qk.clients.all,
+	qk.requests.all,
+	qk.quotes.all,
+	qk.invoices.all,
+	qk.arrivals.all,
+	TECHNICIANS_KEY,
+] as const;
+const TECH_RECONNECT_KEYS = [qk.arrivals.all, TECHNICIANS_KEY] as const;
+
+export type SocketSyncScope = "dispatch" | "tech";
 
 // Several writes refused in one burst should produce one message.
 let lastModuleRefusalToastAt = 0;
 
 // Single canonical event→invalidation map — mounted once in DispatchLayout and
 // TechnicianLayout so every socket-driven cache update lives in one place.
-export function useSocketQuerySync(): void {
+export function useSocketQuerySync(scope: SocketSyncScope = "dispatch"): void {
 	const qc = useQueryClient();
 
 	useEffect(() => {
@@ -48,23 +118,35 @@ export function useSocketQuerySync(): void {
 			// left the queue stale for everyone but the dispatcher who acted.
 			qc.invalidateQueries({ queryKey: qk.inventory.reconcile() });
 		};
-		const onJobVisitChanged = (event: JobVisitUpdatedEvent | VisitStatusEvent) => {
-			qc.invalidateQueries({ queryKey: JOB_VISITS_KEY });
-			qc.invalidateQueries({ queryKey: TECHNICIANS_KEY });
-			// The job page reads its visits under ["jobs", id, "visits"], outside the
-			// jobVisits prefix. Only status events name the job.
-			if ("visit" in event && event.visit?.job?.id) {
-				qc.invalidateQueries({ queryKey: ["jobs", event.visit.job.id] });
-			}
+		// Legacy visit/job events also hit ["jobs"] and the board, so the board stays
+		// live even against a backend that does not emit record:changed yet.
+		// ["jobs"] also covers the job page's ["jobs", id, "visits"].
+		const tech = scope === "tech";
+		const jobsAndBoard = tech ? [] : [qk.jobs.all, qk.board.all];
+		const refreshVisits = () =>
+			tech ? invalidateTechVisits(qc) : qc.invalidateQueries({ queryKey: qk.visits.all });
+		const onJobVisitChanged = (_event: JobVisitUpdatedEvent | VisitStatusEvent) => {
+			refreshVisits();
+			invalidateKeys(qc, [TECHNICIANS_KEY, ...jobsAndBoard]);
 		};
 		const onJobUpdated = (_event: JobUpdatedEvent) => {
-			qc.invalidateQueries({ queryKey: JOB_VISITS_KEY });
+			refreshVisits();
+			invalidateKeys(qc, jobsAndBoard);
 		};
 		const onJobVisitCreatedOrDeleted = (_event: JobVisitCreatedEvent | JobVisitDeletedEvent) => {
-			qc.invalidateQueries({ queryKey: JOB_VISITS_KEY });
+			refreshVisits();
+			invalidateKeys(qc, jobsAndBoard);
 		};
 		const onJobNoteCreated = (_event: JobNoteCreatedEvent) => {
-			qc.invalidateQueries({ queryKey: JOB_VISITS_KEY });
+			refreshVisits();
+		};
+		const onRecordChanged = (event: RecordChangedEvent) => {
+			const run = (tech && TECH_RECORD_INVALIDATIONS[event.type]) || RECORD_INVALIDATIONS[event.type];
+			run?.(qc, event);
+		};
+		const onReconnect = () => {
+			invalidateKeys(qc, tech ? TECH_RECONNECT_KEYS : RECONNECT_KEYS);
+			if (tech) invalidateTechVisits(qc);
 		};
 		// Attach/detach moves a job between projects, so jobs refetch too.
 		const onProjectUpdated = (event: ProjectUpdatedEvent) => {
@@ -146,6 +228,9 @@ export function useSocketQuerySync(): void {
 		socket.on("field_purchase:grant_requested", onGrantRequested);
 		socket.on("activity-event", onActivity);
 		socket.on("arrivals:updated", onArrivalsUpdated);
+		socket.on("record:changed", onRecordChanged);
+		// A manager event: the socket-level "connect" also fires on first connect.
+		socket.io.on("reconnect", onReconnect);
 
 		return () => {
 			socket.off("entitlements:changed", onEntitlementsChanged);
@@ -166,6 +251,8 @@ export function useSocketQuerySync(): void {
 			socket.off("field_purchase:grant_requested", onGrantRequested);
 			socket.off("activity-event", onActivity);
 			socket.off("arrivals:updated", onArrivalsUpdated);
+			socket.off("record:changed", onRecordChanged);
+			socket.io.off("reconnect", onReconnect);
 		};
-	}, [qc]);
+	}, [qc, scope]);
 }

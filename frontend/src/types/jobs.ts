@@ -95,7 +95,15 @@ export const VisitStatusColors: Record<VisitStatus, string> = {
 	Cancelled:  "bg-surface-raised/40 text-text-muted border-border-strong/40",
 };
 
-export type LifecycleAction = "drive" | "arrive" | "start" | "pause" | "resume" | "complete" | "delay";
+export type LifecycleAction =
+	| "drive"
+	| "arrive"
+	| "start"
+	| "pause"
+	| "resume"
+	| "complete"
+	| "delay"
+	| "restore";
 
 // Re-export constraint types from recurringPlans for convenience
 export { ArrivalConstraintValues, FinishConstraintValues };
@@ -216,22 +224,21 @@ export interface CreateJobInput extends PricingBreakdown, ExecutionTotals {
 	coords?: Coordinates;
 	description: string;
 	priority?: Priority;
-	status?: JobStatus;
+	status?: "Unscheduled";
 	request_id?: string;
 	quote_id?: string;
 	recurring_plan_id?: string;
 	line_items?: CreateJobLineItemInput[];
 }
 
-export interface UpdateJobInput extends PricingBreakdown, ExecutionTotals {
+export interface UpdateJobInput
+	extends PricingBreakdown,
+		Omit<ExecutionTotals, "actual_total"> {
 	name?: string;
 	address?: string;
 	coords?: Coordinates;
 	description?: string;
 	priority?: Priority;
-	status?: JobStatus;
-
-	cancellation_reason?: string;
 	line_items?: UpdateJobLineItemInput[];
 	address_tax_choice?: AddressTaxChoice;
 }
@@ -380,7 +387,9 @@ export interface JobVisit extends PricingBreakdown {
 	time_entries?: VisitTechTimeEntry[];
 	invoice_visits?: BillingRef[];
 	_count?: {
-		invoice_visits: number;
+		invoice_visits?: number;
+		/** Board rows send the count instead of the rows. */
+		line_items?: number;
 	};
 }
 
@@ -424,6 +433,8 @@ export interface UpdateJobVisitInput {
 	tech_ids?: string[];
 	line_items?: UpdateVisitLineItemInput[];
 	reschedule_scope?: "this" | "future";
+	/** The visit's updated_at as loaded; a stale value makes the server answer 409. */
+	expected_updated_at?: string;
 }
 
 // ============================================================================
@@ -436,6 +447,7 @@ export interface JobNotePhoto {
 	photo_url: string;
 	photo_label: "Before" | "After" | "Other";
 	photo_name?: string | null;
+	share_with_customer?: boolean;
 	created_at: string;
 }
 
@@ -444,6 +456,7 @@ export interface NotePhoto {
 	photo_label: "Before" | "After" | "Other";
 	photo_name: string;
 	preview_url: string;
+	share_with_customer?: boolean;
 }
 
 export interface JobNote extends BaseNote {
@@ -456,13 +469,24 @@ export interface JobNote extends BaseNote {
 export interface CreateJobNoteInput {
 	content: string;
 	visit_id?: string | null;
-	photos?: { photo_url: string; photo_label: string; photo_name?: string | null }[];
+	photos?: {
+		photo_url: string;
+		photo_label: string;
+		photo_name?: string | null;
+		share_with_customer?: boolean;
+	}[];
 }
 
 export interface UpdateJobNoteInput {
 	content: string;
 	visit_id?: string | null;
-	photos?: { id?: string; photo_url: string; photo_label: string; photo_name?: string | null }[];
+	photos?: {
+		id?: string;
+		photo_url: string;
+		photo_label: string;
+		photo_name?: string | null;
+		share_with_customer?: boolean;
+	}[];
 }
 
 // ============================================================================
@@ -532,10 +556,7 @@ export const UpdateJobSchema = z.object({
 		.optional(),
 	description: z.string().min(1, "Description is required").optional(),
 	priority: z.enum(PriorityValues).optional(),
-	status: z.enum(JobStatusValues).optional(),
 	estimated_total: z.number().nonnegative().optional().nullable(),
-	actual_total: z.number().nonnegative().optional().nullable(),
-	cancellation_reason: z.string().optional(),
 	line_items: z
 		.array(
 			z.object({
@@ -565,7 +586,7 @@ export const CreateJobVisitSchema = z
 	.object({
 		job_id: z.string().uuid("Invalid job ID"),
 
-		name: z.string().min(1, "Visit name is required").max(255),
+		name: z.string().min(1, "Required").max(255),
 		description: z.string().optional().nullable(),
 
 		arrival_constraint: z.enum(ArrivalConstraintValues),
@@ -574,22 +595,22 @@ export const CreateJobVisitSchema = z
 		scheduled_end_at: z.coerce.date({ message: "End time is required" }),
 		arrival_time: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		arrival_window_start: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		arrival_window_end: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		finish_time: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 
@@ -622,7 +643,7 @@ export const CreateJobVisitSchema = z
 			return data.scheduled_end_at > data.scheduled_start_at;
 		},
 		{
-			message: "End time must be after start time",
+			message: "Must be after arrival",
 			path: ["scheduled_end_at"],
 		}
 	)
@@ -634,7 +655,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival time is required when constraint is 'at'",
+			message: "Required",
 			path: ["arrival_time"],
 		}
 	)
@@ -649,7 +670,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival window start and end are required for 'between' constraint",
+			message: "Start and end required",
 			path: ["arrival_window_start"],
 		}
 	)
@@ -661,7 +682,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival deadline is required for 'by' constraint",
+			message: "Required",
 			path: ["arrival_window_end"],
 		}
 	)
@@ -677,7 +698,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Finish time is required for 'at' or 'by' constraint",
+			message: "Required",
 			path: ["finish_time"],
 		}
 	);
@@ -835,6 +856,7 @@ export const UpdateJobNoteSchema = z.object({
 			photo_url: z.string().url(),
 			photo_label: z.enum(["Before", "After", "Other"]),
 			photo_name: z.string().max(120).nullish(),
+			share_with_customer: z.boolean().optional(),
 		}),
 	).optional(),
 });

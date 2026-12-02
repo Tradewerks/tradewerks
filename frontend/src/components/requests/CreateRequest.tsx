@@ -1,9 +1,9 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { useNavigate } from "react-router-dom";
-import type { ZodError } from "zod";
 import { CreateRequestSchema, type CreateRequestInput } from "../../types/requests";
-import { type Priority, PriorityValues } from "../../types/common";
-import { useAllClientsQuery } from "../../hooks/useClients";
+import { type Priority } from "../../types/common";
+import { useClientFilterSearch, useClientNames } from "../../hooks/useClients";
+import ClientPicker from "../clients/ClientPicker";
 import {
 	useDraftsByTypeQuery,
 	useCreateDraftMutation,
@@ -13,33 +13,30 @@ import {
 import { getDraft } from "../../api/drafts";
 import type { DraftSummary, SourceType } from "../../types/drafts";
 import type { GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
 import {
 	TemplateSearch,
 	type TemplateSearchResult,
-	type TemplateSearchClient,
 } from "../ui/forms/TemplateSearch";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { useToast } from "../ui/useToast";
 import { errorMessage } from "../../util/util";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
+import { LABEL } from "../ui/forms/fieldStyles";
 
 interface CreateRequestProps {
 	isModalOpen: boolean;
 	setIsModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	createRequest: (input: CreateRequestInput) => Promise<string>;
 }
-
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v} className="text-black">
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
 
 const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateRequestProps) => {
 	const navigate = useNavigate();
@@ -55,8 +52,21 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 	const [estimatedValue, setEstimatedValue] = useState("");
 	const [showAdditional, setShowAdditional] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	const [errors, setErrors] = useState<FieldErrors>(NO_FIELD_ERRORS);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const toast = useToast();
+	// Errors appear on submit; editing a field clears its own so fixed fields go quiet.
+	const clearError = useCallback(
+		(key: string) =>
+			setErrors((prev) => {
+				if (!(key in prev)) return prev;
+				const next = { ...prev };
+				delete next[key];
+				return next;
+			}),
+		[]
+	);
 
 	const [sourceMode, setSourceMode] = useState<SourceType | null>(null);
 	const [sourceClientFilter, setSourceClientFilter] = useState("");
@@ -64,7 +74,6 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 	const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
 	const [isDirty, setIsDirty] = useState(false);
 
-	const { data: clients } = useAllClientsQuery();
 	const { data: drafts = [] } = useDraftsByTypeQuery("request");
 	const createDraftMutation = useCreateDraftMutation();
 	const updateDraftMutation = useUpdateDraftMutation();
@@ -85,7 +94,7 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 		setRequiresQuote(false);
 		setEstimatedValue("");
 		setShowAdditional(false);
-		setErrors(null);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 		setSourceMode(null);
 		setSourceClientFilter("");
@@ -106,6 +115,8 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 
 	const handleChangeAddress = (result: GeocodeResult) => {
 		setGeoData({ address: result.address, coords: result.coords });
+		clearError("address");
+		clearError("coords");
 		markDirty();
 	};
 	const handleClearAddress = () => setGeoData(undefined);
@@ -145,8 +156,9 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 			setSourceMode(null);
 		} catch (err) {
 			console.error("Failed to load draft:", err);
+			toast.error(errorMessage(err, "Failed to load draft"));
 		}
-	}, []);
+	}, [toast]);
 
 	const handleSaveDraft = useCallback(async () => {
 		const payload: Record<string, unknown> = {
@@ -178,8 +190,10 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 			setIsDirty(false);
 		} catch (err) {
 			console.error("Failed to save draft:", err);
+			toast.error(errorMessage(err, "Failed to save draft"));
 		}
 	}, [
+		toast,
 		title,
 		description,
 		clientId,
@@ -204,15 +218,19 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 				}
 			} catch (err) {
 				console.error("Failed to delete draft:", err);
+				toast.error(errorMessage(err, "Failed to delete draft"));
 			}
 		},
-		[currentDraftId, deleteDraftMutation]
+		[toast, currentDraftId, deleteDraftMutation]
 	);
 
-	const templateClients = useMemo((): TemplateSearchClient[] => {
-		if (!clients) return [];
-		return clients.map((c) => ({ id: c.id, name: c.name }));
-	}, [clients]);
+	const { clients: templateClients, onClientQueryChange } = useClientFilterSearch(
+		sourceMode !== null,
+	);
+	const draftClientNames = useClientNames(
+		drafts.map((d) => d.client_id),
+		sourceMode === "draft",
+	);
 
 	const draftResults = useMemo((): TemplateSearchResult[] => {
 		return drafts.map((d: DraftSummary) => ({
@@ -236,26 +254,9 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 			createdAt: d.created_at,
 			isDeletable: true,
 			clientId: d.client_id ?? undefined,
-			clientName: d.client_id
-				? templateClients.find((c) => c.id === d.client_id)?.name
-				: undefined,
+			clientName: d.client_id ? draftClientNames[d.client_id] : undefined,
 		}));
-	}, [drafts, templateClients]);
-
-	const clientDropdownEntries = useMemo(() => {
-		if (clients?.length) {
-			return clients.map((c) => (
-				<option value={c.id} key={c.id}>
-					{c.name}
-				</option>
-			));
-		}
-		return (
-			<option disabled value="">
-				No clients found
-			</option>
-		);
-	}, [clients]);
+	}, [drafts, draftClientNames]);
 
 	const invokeCreate = async () => {
 		if (isLoading) return;
@@ -276,11 +277,14 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 
 		const parseResult = CreateRequestSchema.safeParse(newRequest);
 		if (!parseResult.success) {
-			setErrors(parseResult.error);
+			const fieldErrors = zodFieldErrors(parseResult.error);
+			setErrors(fieldErrors);
+			if (fieldErrors.estimated_value) setShowAdditional(true);
+			focusFirstInvalid();
 			return;
 		}
 
-		setErrors(null);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 		setIsLoading(true);
 		try {
@@ -303,25 +307,6 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 		}
 	};
 
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (!fieldErrors.length) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
-	};
-
-	const isFormValid = useMemo(
-		() => !!(title.trim() && clientId.trim() && description.trim() && priority),
-		[title, clientId, description, priority]
-	);
 
 	const additionalPreviewTags = useMemo(() => {
 		const tags: string[] = [];
@@ -350,6 +335,7 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 					}
 					clientFilter={sourceClientFilter}
 					onClientFilterChange={setSourceClientFilter}
+					onClientQueryChange={onClientQueryChange}
 				/>
 			);
 		}
@@ -357,86 +343,100 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 		return (
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 				<div className="min-w-0">
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Title *
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-title`}
+						messageId={`${fid}-title-msg`}
+						error={errors.title}
+						required
+						className={LABEL}
+					>
+						Title
+					</FieldLabel>
 					<input
+						id={`${fid}-title`}
 						type="text"
 						placeholder="Request Title"
 						value={title}
 						onChange={(e) => {
 							setTitle(e.target.value);
+							clearError("title");
 							markDirty();
 						}}
-						className="border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0"
+						aria-invalid={!!errors.title}
+						aria-describedby={describedBy(`${fid}-title-msg`, errors.title)}
+						className={`border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0 ${errors.title ? FIELD_INVALID : ""}`}
 						disabled={isLoading}
 					/>
-					<ErrorDisplay path="title" />
 				</div>
 
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-							Client *
-						</label>
-						<Dropdown
-							entries={clientDropdownEntries}
+						<FieldLabel error={errors.client_id} required className={LABEL}>
+							Client
+						</FieldLabel>
+						<ClientPicker
 							value={clientId}
 							onChange={(v) => {
 								setClientId(v);
+								clearError("client_id");
 								markDirty();
 							}}
-							placeholder="Select client"
 							disabled={isLoading}
-							error={errors?.issues.some(
-								(e) => e.path[0] === "client_id"
-							)}
+							error={!!errors.client_id}
 						/>
-						<ErrorDisplay path="client_id" />
 					</div>
-					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-							Priority
-						</label>
-						<Dropdown
-							entries={PRIORITY_ENTRIES}
-							value={priority}
-							onChange={(v) => {
-								setPriority(v as Priority);
-								markDirty();
-							}}
-							defaultValue="Medium"
-							disabled={isLoading}
-							error={errors?.issues.some(
-								(e) => e.path[0] === "priority"
-							)}
-						/>
-						<ErrorDisplay path="priority" />
-					</div>
+					<PrioritySelect
+						value={priority}
+						onChange={(v) => {
+							setPriority(v);
+							clearError("priority");
+							markDirty();
+						}}
+						error={errors.priority}
+						disabled={isLoading}
+					/>
 				</div>
 
 				<div className="min-w-0">
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Description *
-					</label>
+					<FieldLabel
+						htmlFor={`${fid}-description`}
+						messageId={`${fid}-description-msg`}
+						error={errors.description}
+						required
+						className={LABEL}
+					>
+						Description
+					</FieldLabel>
 					<textarea
+						id={`${fid}-description`}
 						placeholder="Request Description"
 						value={description}
 						onChange={(e) => {
 							setDescription(e.target.value);
+							clearError("description");
 							markDirty();
 						}}
-						className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+						aria-invalid={!!errors.description}
+						aria-describedby={describedBy(
+							`${fid}-description-msg`,
+							errors.description
+						)}
+						className={`border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0 ${errors.description ? FIELD_INVALID : ""}`}
 						disabled={isLoading}
 					/>
-					<ErrorDisplay path="description" />
 				</div>
 
 				<div className="relative min-w-0" style={{ zIndex: 50 }}>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Address (Optional)
-					</label>
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`}
+						error={errors.address || errors.coords}
+						className={LABEL}
+					>
+						Address
+					</FieldLabel>
 					<AddressForm
+						id={`${fid}-address`}
+						error={!!(errors.address || errors.coords)}
+						aria-describedby={describedBy(`${fid}-address-msg`, errors.address || errors.coords)}
 						mode={geoData ? "edit" : "create"}
 						originalValue={geoData?.address || ""}
 						originalCoords={geoData?.coords}
@@ -444,8 +444,6 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 						handleChange={handleChangeAddress}
 						handleClear={handleClearAddress}
 					/>
-					<ErrorDisplay path="address" />
-					<ErrorDisplay path="coords" />
 				</div>
 
 				{/* Additional Details Toggle */}
@@ -547,14 +545,27 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 
 							<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 								<div className="min-w-0">
-									<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
+									<FieldLabel
+										htmlFor={`${fid}-estimated-value`}
+										messageId={`${fid}-estimated-value-msg`}
+										error={errors.estimated_value}
+										className={LABEL}
+									>
 										Estimated Value
-									</label>
+									</FieldLabel>
 									<div className="relative">
 										<span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary text-sm">
 											$
 										</span>
 										<input
+											id={`${fid}-estimated-value`}
+											aria-invalid={
+												!!errors.estimated_value
+											}
+											aria-describedby={describedBy(
+												`${fid}-estimated-value-msg`,
+												errors.estimated_value
+											)}
 											type="number"
 											step="0.01"
 											min="0"
@@ -570,9 +581,12 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 														.target
 														.value
 												);
+												clearError(
+													"estimated_value"
+												);
 												markDirty();
 											}}
-											className="border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pl-7 min-w-0"
+											className={`border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors pl-7 min-w-0 ${errors.estimated_value ? FIELD_INVALID : ""}`}
 											disabled={
 												isLoading
 											}
@@ -622,9 +636,11 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 		priority,
 		description,
 		isLoading,
-		clientDropdownEntries,
+		onClientQueryChange,
 		geoData,
 		errors,
+		fid,
+		clearError,
 		source,
 		sourceReference,
 		requiresQuote,
@@ -644,8 +660,8 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 			isOpen={isModalOpen}
 			onClose={() => setIsModalOpen(false)}
 			onSubmit={invokeCreate}
-			canGoNext={isFormValid}
 			submitLabel="Create Request"
+			footerError={submitError}
 			// Draft / source search
 			isSourceSearchOpen={isSourceSearchOpen}
 			sourceMode="draft"
@@ -675,10 +691,7 @@ const CreateRequest = ({ isModalOpen, setIsModalOpen, createRequest }: CreateReq
 				createDraftMutation.isPending || updateDraftMutation.isPending
 			}
 		>
-			<>
-				<FormErrorBanner message={submitError} className="mb-2" />
-				{formContent}
-			</>
+			{formContent}
 		</FormWizardContainer>
 	);
 };

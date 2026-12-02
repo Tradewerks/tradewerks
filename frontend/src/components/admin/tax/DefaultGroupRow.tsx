@@ -4,6 +4,7 @@ import { useTaxGroups, useUpdateTaxGroup } from "../../../hooks/useTaxGroups";
 import { formatCombinedRate } from "../../../types/tax";
 import Dropdown from "../../ui/Dropdown";
 import { errorMessage } from "../../../util/util";
+import { FieldError } from "../../ui/forms/FormField";
 import {
 	activeDefaultGroup,
 	defaultRowLabel,
@@ -63,7 +64,12 @@ export default function DefaultGroupRow({ mode, legacyRate }: DefaultGroupRowPro
 
 	return (
 		<div className="border-b border-border-subtle px-5 py-3">
-			<p className="text-xs font-medium text-text-tertiary">{defaultRowLabel(mode)}</p>
+			<div className="flex min-w-0 items-start justify-between gap-3">
+				<p className="shrink-0 text-xs font-medium text-text-tertiary">
+					{defaultRowLabel(mode)}
+				</p>
+				<FieldError id="default-group-msg">{saveError}</FieldError>
+			</div>
 
 			{isLoading ? (
 				<div className="mt-1 flex h-7 items-center">
@@ -83,6 +89,8 @@ export default function DefaultGroupRow({ mode, legacyRate }: DefaultGroupRowPro
 					<div className="h-8 w-64 max-w-full rounded-md border border-border">
 						<Dropdown
 							aria-label="Default group"
+						aria-describedby={saveError ? "default-group-msg" : undefined}
+						error={!!saveError}
 							value={pendingId ?? current?.id ?? ""}
 							refToApply={pickerRef}
 							// Stays enabled while saving: a disabled select drops focus to <body>.
@@ -126,8 +134,6 @@ export default function DefaultGroupRow({ mode, legacyRate }: DefaultGroupRowPro
 					</button>
 				</div>
 			)}
-
-			{saveError && <p className="mt-1.5 text-xs text-error-text">{saveError}</p>}
 
 			{!isLoading && !error && current && (
 				<p className="mt-1 text-xs text-text-muted">{defaultRowNote(mode)}</p>

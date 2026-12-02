@@ -64,11 +64,13 @@ const ROUTES: RouteCase[] = [
 	// public
 	{ path: "/login", url: "/login", page: "LoginPage" },
 	{ path: "/register", url: "/register", page: "RegisterPage" },
+	{ path: "/account-deleted", url: "/account-deleted", page: "AccountDeletedPage" },
 	{ path: "/verify-email", url: "/verify-email", page: "VerifyEmailPage" },
 	{ path: "/reset-password", url: "/reset-password", page: "ResetPasswordPage" },
 	{ path: "/accept-invite", url: "/accept-invite", page: "AcceptInvitePage" },
 	{ path: "/quickbooks/callback", url: "/quickbooks/callback", page: "QBCallbackPage" },
 	{ path: "/auth/sso/complete", url: "/auth/sso/complete", page: "SSOCompletePage" },
+	{ path: "/c/:token", url: "/c/abc123", page: "PublicLinkPage" },
 	{ path: "/platform/*", url: "/platform/login", page: "PlatformRoutes" },
 	// dispatch shell
 	{ path: "/dispatch/*", url: "/dispatch", page: "DispatchLayout" },

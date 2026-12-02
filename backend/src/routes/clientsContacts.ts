@@ -1,5 +1,5 @@
 import { requireModule } from "../lib/entitlements/requireModule.js";
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import {
 	ErrorCodes,
 	createSuccessResponse,
@@ -7,9 +7,17 @@ import {
 	sendResultErr,
 } from "../types/responses.js";
 import { getUserContext } from "../lib/context.js";
+import { QB_ENABLED } from "../services/quickbooksService.js";
+import { getEntitlements } from "../services/entitlementService.js";
+import { isAccessAllowed } from "../lib/entitlements/resolve.js";
+import { markLegacyList, parseListQuery, sendList, sendListError } from "../lib/listQuery.js";
 import { isAddressTaxChoiceRefusal } from "../lib/addressTaxChoice.js";
 import {
 	getAllClients,
+	getClientMapPoints,
+	getClientsPage,
+	parseClientListExtras,
+	CLIENT_LIST_SPEC,
 	getClientById,
 	insertClient,
 	updateClient,
@@ -26,6 +34,7 @@ import {
 	linkContactToClient,
 	updateClientContact,
 	unlinkContactFromClient,
+	setContactConsent,
 } from "../controllers/contactsController.js";
 import {
 	getClientNotes,
@@ -38,11 +47,26 @@ import { getJobsByClientId } from "../controllers/jobsController.js";
 import { getQuotesByClientId } from '../controllers/quotesController.js';
 import { getRequestsByClientId } from '../controllers/requestsController.js';
 import * as invoicesController from '../controllers/invoicesController.js';
-import { requirePermission, requireAnyPermission, denyTechnicians } from '../lib/requirePermissions.js';
+import { requirePermission, requireAnyPermission, denyTechnicians, hasPermission } from '../lib/requirePermissions.js';
+import { assignedOnly, assignedTechId } from '../lib/assignedScope.js';
 import { getProjectsByClientId } from '../controllers/projectsController.js';
 import { getEntityHistory, parseHistoryLimit, INVALID_HISTORY_LIMIT } from '../controllers/logsController.js';
 
 const router = Router();
+
+const qbReadable = async (orgId: string) =>
+    QB_ENABLED &&
+    isAccessAllowed(
+        (await getEntitlements(orgId)).modules.quickbooks ?? "not_in_plan",
+        "read",
+    );
+
+// view_clients alone (the default Technician role holds it) must not open up
+// job totals or quotes: those need their own permissions.
+const clientReadScope = (req: Request) => ({
+    assignedTechId: assignedTechId(req),
+    quotes: hasPermission(req, "view_quotes"),
+});
 
 // ============================================
 // CLIENTS
@@ -51,8 +75,37 @@ const router = Router();
 router.get("/clients", requirePermission("view_clients"), async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
-        const clients = await getAllClients(orgId);
-        res.json(createSuccessResponse(clients, { count: clients.length }));
+        const parsed = parseListQuery(req.query, CLIENT_LIST_SPEC);
+        if (!parsed.paged) {
+            // Legacy calls are not validated, so stray params never reach the extras.
+            markLegacyList(res);
+            const clients = await getAllClients(orgId, clientReadScope(req));
+            return res.json(createSuccessResponse(clients, { count: clients.length }));
+        }
+        const parsedExtras = parseClientListExtras(req.query);
+        // The QuickBooks columns sit behind the same gates as /integrations/quickbooks.
+        const extras =
+            (parsedExtras.qb || parsedExtras.withQb) && !(await qbReadable(orgId))
+                ? { ...parsedExtras, qb: undefined, withQb: false }
+                : parsedExtras;
+        const { rows, total } = await getClientsPage(
+            orgId,
+            parsed,
+            extras,
+            clientReadScope(req),
+        );
+        sendList(res, parsed, rows, total);
+    } catch (err) {
+        if (sendListError(res, err)) return;
+        next(err);
+    }
+});
+
+// Declared before /clients/:id so "map-points" is not read as an id.
+router.get("/clients/map-points", requirePermission("view_clients"), async (req, res, next) => {
+    try {
+        const points = await getClientMapPoints(req.user!.organization_id as string);
+        res.json(createSuccessResponse(points, { count: points.length }));
     } catch (err) {
         next(err);
     }
@@ -62,7 +115,7 @@ router.get("/clients/:id", requirePermission("view_clients"), async (req, res, n
     try {
         const id = req.params.id as string;
         const orgId = req.user!.organization_id as string;
-        const client = await getClientById(id, orgId);
+        const client = await getClientById(id, orgId, clientReadScope(req));
 
         if (!client) {
             return res
@@ -159,7 +212,7 @@ router.delete("/clients/:id", requirePermission("delete_clients"), async (req, r
 });
 
 // Quotes for a client
-router.get("/clients/:clientId/quotes", requireModule("quotes"), requirePermission("view_clients"), async (req, res, next) => {
+router.get("/clients/:clientId/quotes", requireModule("quotes"), requirePermission("view_clients"), requirePermission("view_quotes"), async (req, res, next) => {
 	try {
 		const clientId = req.params.clientId as string;
 		const orgId = req.user!.organization_id as string;
@@ -175,7 +228,7 @@ router.get("/clients/:clientId/requests", requirePermission("view_clients"), asy
     try {
         const clientId = req.params.clientId as string;
         const orgId = req.user!.organization_id as string;
-        const requests = await getRequestsByClientId(clientId, orgId);
+        const requests = await getRequestsByClientId(clientId, orgId, clientReadScope(req));
         res.json(createSuccessResponse(requests, { count: requests.length }));
     } catch (err) {
         next(err);
@@ -183,7 +236,7 @@ router.get("/clients/:clientId/requests", requirePermission("view_clients"), asy
 });
 
 // invoices for a client
-router.get("/clients/:clientId/invoices", requirePermission("view_clients"), async (req, res, next) => {
+router.get("/clients/:clientId/invoices", requirePermission("view_clients"), requirePermission("view_invoices"), async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
         const invoices = await invoicesController.getInvoicesByClientId(
@@ -198,6 +251,10 @@ router.get("/clients/:clientId/invoices", requirePermission("view_clients"), asy
 
 router.get("/clients/:clientId/changes", requirePermission("view_clients"), async (req, res, next)=> {
     try {
+        // A client's log walks every job, quote and invoice under it.
+        if (assignedOnly(req)) {
+            return res.status(404).json(createErrorResponse(ErrorCodes.NOT_FOUND, "Client not found"));
+        }
         const orgId = req.user!.organization_id as string;
         const clientId = req.params.clientId as string;
         let limit: number;
@@ -410,6 +467,30 @@ router.post("/clients/:clientId/contacts/link", requirePermission("edit_clients"
     }
 });
 
+// Dispatcher consent change (the contact manager's SMS / email switches)
+router.put("/contacts/:contactId/consent", requirePermission("edit_clients"), async (req, res, next) => {
+    try {
+        const contactId = req.params.contactId as string;
+        const orgId = req.user!.organization_id as string;
+        const result = await setContactConsent(contactId, req.body, orgId, getUserContext(req));
+
+        if (result.code) {
+            const code =
+                result.code === 404
+                    ? ErrorCodes.NOT_FOUND
+                    : result.code === 409
+                      ? ErrorCodes.CONFLICT
+                      : ErrorCodes.VALIDATION_ERROR;
+            return res.status(result.code).json(createErrorResponse(result.errorCode ?? code, result.err));
+        }
+
+        const contact = await getContactById(contactId, orgId);
+        res.json(createSuccessResponse(contact));
+    } catch (err) {
+        next(err);
+    }
+});
+
 // Update a client-contact relationship
 router.put(
     "/clients/:clientId/contacts/:contactId/relationship",
@@ -583,7 +664,9 @@ router.get("/clients/:clientId/jobs", requireAnyPermission("view_clients", "view
     try {
         const clientId = req.params.clientId as string;
         const orgId = req.user!.organization_id as string;
-        const jobs = await getJobsByClientId(clientId, orgId);
+        // view_clients reaches this without a jobs permission; an assigned-only
+        // caller still sees only the jobs they are on.
+        const jobs = await getJobsByClientId(clientId, orgId, assignedTechId(req));
         res.json(createSuccessResponse(jobs, { count: jobs.length }));
     } catch (err) {
         next(err);

@@ -3,16 +3,27 @@ import type { InventoryItem } from "./inventory";
 import type { Coordinates } from "./location";
 
 export const CreateVehicleSchema = z.object({
-	name: z.string().min(1, "Name is required"),
-	type: z.string().min(1, "Type is required"),
-	license_plate: z.string().min(1, "License Plate / ID is required").max(50, "Max 50 characters"),
-	year: z.number().int().min(1900).max(2100).nullable().optional(),
-	make: z.string().max(50).nullable().optional(),
-	model: z.string().max(50).nullable().optional(),
-	color: z.string().max(50).nullable().optional(),
+	name: z.string().min(1, "Required"),
+	type: z.string().min(1, "Required"),
+	license_plate: z.string().min(1, "Required").max(50, "Max 50 characters"),
+	year: z
+		.number()
+		.int("1900–2100")
+		.min(1900, "1900–2100")
+		.max(2100, "1900–2100")
+		.nullable()
+		.optional(),
+	make: z.string().max(50, "Max 50 characters").nullable().optional(),
+	model: z.string().max(50, "Max 50 characters").nullable().optional(),
+	color: z.string().max(50, "Max 50 characters").nullable().optional(),
 	status: z.enum(["active", "inactive"]).optional(),
-	notes: z.string().max(1000).nullable().optional(),
-	current_odometer_mi: z.number().int().min(0).nullable().optional(),
+	notes: z.string().max(1000, "Max 1000 characters").nullable().optional(),
+	current_odometer_mi: z
+		.number()
+		.int("Whole number, 0 or more")
+		.min(0, "Whole number, 0 or more")
+		.nullable()
+		.optional(),
 	stored_at: z.string().nullable().optional(),
 	stored_at_coords: z
 		.object({

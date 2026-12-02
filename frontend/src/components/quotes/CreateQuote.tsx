@@ -1,13 +1,16 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useRef, useId } from "react";
 import { useNavigate } from "react-router-dom";
-import type { ZodError } from "zod";
 import {
 	CreateQuoteSchema,
 	type CreateQuoteInput,
 	type CreateQuoteLineItemInput,
 } from "../../types/quotes";
-import { useAllClientsQuery } from "../../hooks/useClients";
-import { useAllQuotesQuery } from "../../hooks/useQuotes";
+import { useSelectedClient, useClientFilterSearch, useClientNames } from "../../hooks/useClients";
+import ClientPicker from "../clients/ClientPicker";
+import { useQuoteSearchQuery } from "../../hooks/useQuotes";
+import { getQuoteById } from "../../api/quotes";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { useToast } from "../ui/useToast";
 import {
 	useDraftsByTypeQuery,
 	useCreateDraftMutation,
@@ -17,12 +20,20 @@ import {
 import { getDraft } from "../../api/drafts";
 import type { DraftSummary, SourceType } from "../../types/drafts";
 import type { GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import DatePicker from "../ui/DatePicker";
-import { type BaseLineItem, type Priority, PriorityValues } from "../../types/common";
+import { type BaseLineItem, type Priority } from "../../types/common";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { isBlankLineItem, lineItemErrors } from "../ui/forms/lineItemErrors";
+import { INPUT, LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
 import { errorMessage } from "../../util/util";
 import { rateToPercentInput } from "../../lib/formatTax";
 import LineItemsSection from "../ui/forms/LineItemsSection";
@@ -33,7 +44,6 @@ import FinancialSummary from "../ui/forms/FinancialSummary";
 import {
 	TemplateSearch,
 	type TemplateSearchResult,
-	type TemplateSearchClient,
 } from "../ui/forms/TemplateSearch";
 import { useStepWizard } from "../../hooks/forms/useStepWizard";
 import { useLineItems } from "../../hooks/forms/useLineItems";
@@ -41,6 +51,7 @@ import { useLineItemsForCalc } from "../../hooks/forms/useLineItemsForCalc";
 import { useFinancialCalculations } from "../../hooks/forms/useFinancialCalculations";
 import { useTaxGroups, useDefaultTaxGroup } from "../../hooks/useTaxGroups";
 import { QuoteStatusColors, QuoteStatusLabels } from "../../types/quotes";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
 
 type Step = 1 | 2 | 3;
 
@@ -56,19 +67,8 @@ const STEPS = [
 	{ id: 3 as Step, label: "Finalize" },
 ];
 
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v} className="text-black">
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
-
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+// Step 3 (Finalize) has no required inputs of its own.
+const VALIDATED_STEPS = [1, 2] as const satisfies readonly Step[];
 
 const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuoteProps) => {
 	const navigate = useNavigate();
@@ -81,8 +81,21 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 	const [validUntilDate, setValidUntilDate] = useState<Date | null>(null);
 	const [expiresAtDate, setExpiresAtDate] = useState<Date | null>(null);
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	// Schema/server backstop errors from the last submit. They can't be re-checked
+	// live, so editing a field clears its own. Step rules re-validate live instead.
+	const [schemaErrors, setErrors] = useState<FieldErrors>(NO_FIELD_ERRORS);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const clearError = useCallback(
+		(key: string) =>
+			setErrors((prev) => {
+				if (!(key in prev)) return prev;
+				const next = { ...prev };
+				delete next[key];
+				return next;
+			}),
+		[]
+	);
 
 	const [sourceMode, setSourceMode] = useState<SourceType | null>(null);
 	const [sourceClientFilter, setSourceClientFilter] = useState("");
@@ -90,8 +103,15 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 	const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
 	const [isDirty, setIsDirty] = useState(false);
 
-	const { data: clients } = useAllClientsQuery();
-	const { data: allQuotes = [] } = useAllQuotesQuery();
+	const toast = useToast();
+	const copyLoadingRef = useRef(false);
+	const [sourceSearch, setSourceSearch] = useState("");
+	const debouncedSourceSearch = useDebouncedValue(sourceSearch);
+	// Start-from-a-quote is a server search (first 20), not every quote in the org.
+	const { data: sourceQuotes } = useQuoteSearchQuery(debouncedSourceSearch, {
+		enabled: sourceMode === "existing",
+		clientId: sourceClientFilter || undefined,
+	});
 	const { data: drafts = [] } = useDraftsByTypeQuery("quote");
 	const createDraftMutation = useCreateDraftMutation();
 	const updateDraftMutation = useUpdateDraftMutation();
@@ -103,11 +123,9 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 	const { data: defaultTaxGroup } = useDefaultTaxGroup();
 	const autoModeState = useAutoTaxMode();
 	const autoMode = autoModeState === true;
-	const clientExempt = useMemo(
-		() => clients?.find((c) => c.id === clientId)?.is_tax_exempt ?? false,
-		[clients, clientId]
-	);
-	const clientTaxGroupId = clients?.find((c) => c.id === clientId)?.tax_group_id ?? null;
+	const selectedClient = useSelectedClient(clientId, isModalOpen);
+	const clientExempt = selectedClient?.is_tax_exempt ?? false;
+	const clientTaxGroupId = selectedClient?.tax_group_id ?? null;
 
 	const {
 		activeLineItems,
@@ -161,46 +179,50 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 		reset: resetWizard,
 	} = useStepWizard<Step>({ totalSteps: 3 as Step, initialStep: 1 as Step });
 
-	const validateStep1 = useCallback(
-		() => !!(title.trim() && clientId.trim() && description.trim() && geoData?.address),
-		[title, clientId, description, geoData]
-	);
+	const step1Errors = useMemo((): FieldErrors => {
+		const out: FieldErrors = {};
+		if (!title.trim()) out.title = "Required";
+		if (!clientId.trim()) out.client_id = "Required";
+		if (!description.trim()) out.description = "Required";
+		if (!geoData?.address) out.address = "Required";
+		return out;
+	}, [title, clientId, description, geoData]);
 
-	const validateStep2 = useCallback(
-		() =>
-			activeLineItems.every(
-				(item) =>
-					item.name.trim() &&
-					item.quantity > 0 &&
-					item.unit_price >= 0
-			),
+	// Same rule as invoices: at least one real line; untouched rows are dropped on save.
+	const step2Errors = useMemo(
+		() => lineItemErrors(activeLineItems, { requireOne: true }),
 		[activeLineItems]
 	);
 
-	const validateStep = useCallback(
-		(step: Step): boolean => {
-			if (step === 1) return validateStep1();
-			if (step === 2) return validateStep2();
-			return true;
-		},
-		[validateStep1, validateStep2]
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors =>
+			step === 1 ? step1Errors : step === 2 ? step2Errors : NO_FIELD_ERRORS,
+		[step1Errors, step2Errors]
 	);
 
-	const canGoNext = validateStep(currentStep);
-
-	const canGoToStep = useCallback(
-		(targetStep: Step): boolean => {
-			if (targetStep === currentStep) return true;
-			if (visitedSteps.has(targetStep)) return true;
-			if (targetStep === currentStep + 1 && validateStep(currentStep))
-				return true;
-			return false;
-		},
-		[currentStep, visitedSteps, validateStep]
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext,
+		goToStep,
+	});
+	const errors = useMemo(
+		() => ({ ...schemaErrors, ...shownErrors }),
+		[schemaErrors, shownErrors]
 	);
 
 	const resetForm = useCallback(() => {
 		resetWizard();
+		resetValidation();
 		setTitle("");
 		setDescription("");
 		setClientId("");
@@ -210,13 +232,13 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 		setExpiresAtDate(null);
 		resetLineItems();
 		resetFinancials();
-		setErrors(null);
+		setErrors(NO_FIELD_ERRORS);
 		setSubmitError(null);
 		setSourceMode(null);
 		setSourceClientFilter("");
 		setCurrentDraftId(null);
 		setIsDirty(false);
-	}, [resetWizard, resetLineItems, resetFinancials]);
+	}, [resetWizard, resetLineItems, resetFinancials, resetValidation]);
 
 	useEffect(() => {
 		if (!isModalOpen) {
@@ -248,14 +270,25 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 
 	const handleChangeAddress = (result: GeocodeResult) => {
 		setGeoData({ address: result.address, coords: result.coords });
+		clearError("address");
 		markDirty();
 	};
 	const handleClearAddress = () => setGeoData(undefined);
 
 	const handleSelectTemplate = useCallback(
-		(quoteId: string) => {
-			const source = allQuotes.find((q) => q.id === quoteId);
-			if (!source) return;
+		async (quoteId: string) => {
+			if (copyLoadingRef.current) return;
+			copyLoadingRef.current = true;
+			// The list rows are slim; description, coordinates and line items come from the quote.
+			let source;
+			try {
+				source = await getQuoteById(quoteId);
+			} catch (err) {
+				toast.error(errorMessage(err, "Failed to load that quote"));
+				return;
+			} finally {
+				copyLoadingRef.current = false;
+			}
 
 			setTitle(source.title);
 			setDescription(source.description);
@@ -294,20 +327,15 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			setSourceMode(null);
 			goToStep(1 as Step);
 		},
-		[allQuotes, seedLineItems, resetLineItems, setFinancialOriginals, goToStep]
+		[toast, seedLineItems, resetLineItems, setFinancialOriginals, goToStep]
 	);
 
 	const templateResults = useMemo((): TemplateSearchResult[] => {
-		return allQuotes
-			.filter((q) => q.is_active)
+		return (sourceQuotes?.rows ?? [])
 			.map((q) => ({
 				id: q.id,
 				title: q.title,
 				subtitle: q.quote_number,
-				detail: q.description
-					? q.description.slice(0, 80) +
-						(q.description.length > 80 ? "…" : "")
-					: undefined,
 				badge: QuoteStatusLabels[q.status] ?? q.status,
 				badgeColor: QuoteStatusColors[
 					q.status as keyof typeof QuoteStatusColors
@@ -320,7 +348,7 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 				clientId: q.client_id,
 				clientName: q.client?.name,
 			}));
-	}, [allQuotes]);
+	}, [sourceQuotes]);
 
 	const handleSelectDraft = useCallback(
 		async (draftId: string) => {
@@ -365,9 +393,10 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 				goToStep(1 as Step);
 			} catch (err) {
 				console.error("Failed to load draft:", err);
+				toast.error(errorMessage(err, "Failed to load draft"));
 			}
 		},
-		[seedLineItems, setFinancialOriginals, goToStep]
+		[toast, seedLineItems, setFinancialOriginals, goToStep]
 	);
 
 	const handleSaveDraft = useCallback(async () => {
@@ -418,8 +447,10 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			setIsDirty(false);
 		} catch (err) {
 			console.error("Failed to save draft:", err);
+			toast.error(errorMessage(err, "Failed to save draft"));
 		}
 	}, [
+		toast,
 		title,
 		description,
 		clientId,
@@ -451,15 +482,19 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 				// If deleting the only draft while on drafts tab, stay on tab (list will show empty)
 			} catch (err) {
 				console.error("Failed to delete draft:", err);
+				toast.error(errorMessage(err, "Failed to delete draft"));
 			}
 		},
-		[currentDraftId, deleteDraftMutation]
+		[toast, currentDraftId, deleteDraftMutation]
 	);
 
-	const templateClients = useMemo((): TemplateSearchClient[] => {
-		if (!clients) return [];
-		return clients.map((c) => ({ id: c.id, name: c.name }));
-	}, [clients]);
+	const { clients: templateClients, onClientQueryChange } = useClientFilterSearch(
+		sourceMode !== null,
+	);
+	const draftClientNames = useClientNames(
+		drafts.map((d) => d.client_id),
+		sourceMode === "draft",
+	);
 
 	const draftResults = useMemo((): TemplateSearchResult[] => {
 		return drafts.map((d: DraftSummary) => ({
@@ -483,31 +518,16 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			createdAt: d.created_at,
 			isDeletable: true,
 			clientId: d.client_id ?? undefined,
-			clientName: d.client_id
-				? templateClients.find((c) => c.id === d.client_id)?.name
-				: undefined,
+			clientName: d.client_id ? draftClientNames[d.client_id] : undefined,
 		}));
-	}, [drafts, templateClients]);
-
-	const clientDropdownEntries = useMemo(() => {
-		if (clients?.length) {
-			return clients.map((c) => (
-				<option value={c.id} key={c.id}>
-					{c.name}
-				</option>
-			));
-		}
-		return (
-			<option disabled value="">
-				No clients found
-			</option>
-		);
-	}, [clients]);
+	}, [drafts, draftClientNames]);
 
 	const invokeCreate = async () => {
 		if (isLoading) return;
 
-		const preparedLineItems: CreateQuoteLineItemInput[] = activeLineItems.map(
+		const preparedLineItems: CreateQuoteLineItemInput[] = activeLineItems
+			.filter((item) => !isBlankLineItem(item))
+			.map(
 			(item, index) => ({
 				name: item.name,
 				description: item.description || undefined,
@@ -543,7 +563,7 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 
 		const parseResult = CreateQuoteSchema.safeParse(newQuote);
 		if (!parseResult.success) {
-			setErrors(parseResult.error);
+			setErrors(zodFieldErrors(parseResult.error));
 			const errorPaths = parseResult.error.issues.map((i) => i.path[0]);
 			if (
 				errorPaths.some((p) =>
@@ -561,10 +581,11 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			} else if (errorPaths.includes("line_items")) {
 				goToStep(2 as Step);
 			}
+			focusFirstInvalid();
 			return;
 		}
 
-		setErrors(null);
+		setErrors(NO_FIELD_ERRORS);
 		setIsLoading(true);
 		try {
 			const quoteId = await createQuote(newQuote);
@@ -583,21 +604,6 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 		} finally {
 			setIsLoading(false);
 		}
-	};
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (!fieldErrors.length) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
 	};
 
 	const stepContent = useMemo(() => {
@@ -619,6 +625,7 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 						}
 						clientFilter={sourceClientFilter}
 						onClientFilterChange={setSourceClientFilter}
+						onClientQueryChange={onClientQueryChange}
 					/>
 				);
 			}
@@ -628,8 +635,10 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 					clients={templateClients}
 					onSelect={handleSelectTemplate}
 					onClose={() => setSourceMode(null)}
+					onQueryChange={setSourceSearch}
 					clientFilter={sourceClientFilter}
 					onClientFilterChange={setSourceClientFilter}
+					onClientQueryChange={onClientQueryChange}
 				/>
 			);
 		}
@@ -639,97 +648,113 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 				return (
 					<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 						<div className="min-w-0">
-							<label className={LABEL}>Title *</label>
+							<FieldLabel
+								htmlFor={`${fid}-title`}
+								messageId={`${fid}-title-msg`}
+								error={errors.title}
+								required
+								className={LABEL}
+							>
+								Title
+							</FieldLabel>
 							<input
+								id={`${fid}-title`}
 								type="text"
 								placeholder="Quote Title"
 								value={title}
 								onChange={(e) => {
 									setTitle(e.target.value);
+									clearError("title");
 									markDirty();
 								}}
-								className={INPUT}
+								aria-invalid={!!errors.title}
+								aria-describedby={describedBy(
+									`${fid}-title-msg`,
+									errors.title
+								)}
+								className={`${INPUT} ${errors.title ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="title" />
 						</div>
 
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
-								<label className={LABEL}>
-									Client *
-								</label>
-								<Dropdown
-									entries={
-										clientDropdownEntries
-									}
+								<FieldLabel
+									error={errors.client_id}
+									required
+									className={LABEL}
+								>
+									Client
+								</FieldLabel>
+								<ClientPicker
 									value={clientId}
 									onChange={(v) => {
 										setClientId(v);
+										clearError("client_id");
 										markDirty();
 									}}
-									placeholder="Select client"
 									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"client_id"
-									)}
+									error={!!errors.client_id}
 								/>
-								<ErrorDisplay path="client_id" />
 							</div>
-							<div className="min-w-0">
-								<label className={LABEL}>
-									Priority
-								</label>
-								<Dropdown
-									entries={PRIORITY_ENTRIES}
-									value={priority}
-									onChange={(v) => {
-										setPriority(
-											v as Priority
-										);
-										markDirty();
-									}}
-									defaultValue="Medium"
-									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"priority"
-									)}
-								/>
-								<ErrorDisplay path="priority" />
-							</div>
+							<PrioritySelect
+								value={priority}
+								onChange={(v) => {
+									setPriority(v);
+									clearError("priority");
+									markDirty();
+								}}
+								error={errors.priority}
+								disabled={isLoading}
+							/>
 						</div>
 
 						<div className="min-w-0">
-							<label className={LABEL}>
-								Description *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-description`}
+								messageId={`${fid}-description-msg`}
+								error={errors.description}
+								required
+								className={LABEL}
+							>
+								Description
+							</FieldLabel>
 							<textarea
+								id={`${fid}-description`}
 								placeholder="Quote Description"
 								value={description}
 								onChange={(e) => {
 									setDescription(
 										e.target.value
 									);
+									clearError("description");
 									markDirty();
 								}}
-								className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+								aria-invalid={!!errors.description}
+								aria-describedby={describedBy(
+									`${fid}-description-msg`,
+									errors.description
+								)}
+								className={`${TEXTAREA} h-14 lg:h-20 xl:h-24 ${errors.description ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="description" />
 						</div>
 
 						<div
 							className="relative min-w-0"
 							style={{ zIndex: 50 }}
 						>
-							<label className={LABEL}>Address *</label>
+							<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`}
+								error={errors.address}
+								required
+								className={LABEL}
+							>
+								Address
+							</FieldLabel>
 							<AddressForm
+								id={`${fid}-address`}
+								error={!!(errors.address)}
+								aria-describedby={describedBy(`${fid}-address-msg`, errors.address)}
 								mode={geoData ? "edit" : "create"}
 								originalValue={
 									geoData?.address || ""
@@ -739,8 +764,6 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 								handleChange={handleChangeAddress}
 								handleClear={handleClearAddress}
 							/>
-							<ErrorDisplay path="address" />
-							<ErrorDisplay path="coords" />
 						</div>
 					</div>
 				);
@@ -748,8 +771,8 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			case 2:
 				return (
 					<div className="space-y-2 min-w-0 pt-2">
-						<ErrorDisplay path="line_items" />
 						<LineItemsSection
+							errors={errors}
 							inventoryItems={inventoryItems}
 							onLinkInventory={setLineItemInventoryItem}
 							lineItems={activeLineItems}
@@ -806,7 +829,7 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
 								<label className={LABEL}>
-									Valid Until (Optional)
+									Valid Until
 								</label>
 								<DatePicker
 									portal
@@ -824,7 +847,7 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 							</div>
 							<div className="min-w-0">
 								<label className={LABEL}>
-									Expires At (Optional)
+									Expires At
 								</label>
 								<DatePicker
 									portal
@@ -862,9 +885,11 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 		priority,
 		description,
 		isLoading,
-		clientDropdownEntries,
+		onClientQueryChange,
 		geoData,
 		errors,
+		fid,
+		clearError,
 		activeLineItems,
 		lineItemsForCalc,
 		addLineItem,
@@ -895,11 +920,11 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 			onClose={() => setIsModalOpen(false)}
 			canGoToStep={canGoToStep}
 			onStepClick={goToStep}
-			onNext={goNext}
+			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeCreate}
-			canGoNext={canGoNext}
+			onSubmit={guardSubmit(invokeCreate)}
 			submitLabel="Create Quote"
+			footerError={submitError}
 			isSourceSearchOpen={isSourceSearchOpen}
 			sourceMode={sourceMode || "existing"}
 			onSourceModeChange={(mode) => setSourceMode(mode)}
@@ -930,10 +955,9 @@ const CreateQuote = ({ isModalOpen, setIsModalOpen, createQuote }: CreateQuotePr
 				createDraftMutation.isPending || updateDraftMutation.isPending
 			}
 		>
-			<>
-				<FormErrorBanner message={submitError} className="mb-2" />
+			<div ref={stepBodyRef} className="contents">
 				{stepContent}
-			</>
+			</div>
 		</FormWizardContainer>
 	);
 };

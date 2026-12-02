@@ -12,6 +12,8 @@ export interface ErrorDetails {
 	message: string;
 	details?: unknown;
 	field?: string;
+	// Validation failures: first message per dotted input path (see zodErrorFields).
+	fields?: Record<string, string>;
 }
 
 //Optional metadata for responses
@@ -21,13 +23,16 @@ export interface ResponseMeta {
 	hasMore?: boolean;
 	total?: number;
 	page?: number;
+	// Legacy; the shared list contract (lib/listQuery.ts) sends `limit`.
 	pageSize?: number;
+	limit?: number;
 }
 
 export interface ControllerResult<T = unknown> {
 	err: string;
 	item?: T | null;
 	message?: string;
+	fields?: Record<string, string>;
 }
 
 export const ErrorCodes = {
@@ -65,15 +70,27 @@ export const ErrorCodes = {
 	// a seat), not a retry or a role change.
 	SEAT_LIMIT_REACHED: 'SEAT_LIMIT_REACHED',
 	QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
+	// Approving a field purchase with no supplier linked; the fix is the supplier picker.
+	SUPPLIER_REQUIRED: 'SUPPLIER_REQUIRED',
 	REQUEST_OPEN: 'REQUEST_OPEN',
 	REQUEST_CLOSED: 'REQUEST_CLOSED',
 	// Its own code so the register page shows "paused" rather than a generic failure.
 	SIGNUPS_PAUSED: 'SIGNUPS_PAUSED',
+	// Signup from outside the United States. Its own code so the register page can
+	// explain the restriction instead of showing a generic failure.
+	SIGNUP_REGION_UNAVAILABLE: 'SIGNUP_REGION_UNAVAILABLE',
+	// Account deletion refused until the person finishes something (an open visit,
+	// a running shift). The message says what; the UI shows it next to the button.
+	ACCOUNT_DELETION_BLOCKED: 'ACCOUNT_DELETION_BLOCKED',
 	// QuickBooks AST taxed the draft differently from our estimate; finalizing waits on the
 	// existing tax-review acknowledgment, which the UI already offers.
 	QB_TAX_REVIEW: 'QB_TAX_REVIEW',
 	QB_TAX_ZERO: 'QB_TAX_ZERO',
 	QB_SYNC_FAILED: 'QB_SYNC_FAILED',
+	// One QB payment backs rows on several invoices; deleting one leg here would delete it for all.
+	QB_SPLIT_PAYMENT: 'QB_SPLIT_PAYMENT',
+	// Mark reconciled names the problems the page showed; one was added since.
+	QB_DIVERGENCE_CHANGED: 'QB_DIVERGENCE_CHANGED',
 	// The address of a document taxed at a kept address rate changed; the caller must say which
 	// tax to use (address_tax_choice) rather than have it re-taxed silently.
 	ADDRESS_TAX_CHOICE_REQUIRED: 'ADDRESS_TAX_CHOICE_REQUIRED',
@@ -98,7 +115,8 @@ export const createErrorResponse = (
 	code: ErrorCode | string,
 	message: string,
 	details?: unknown,
-	field?: string
+	field?: string,
+	fields?: Record<string, string>,
 ): ApiResponse<null> => ({
 	success: false,
 	data: null,
@@ -107,6 +125,8 @@ export const createErrorResponse = (
 		message,
 		details,
 		field,
+		// Omitted rather than `undefined` so toStrictEqual on existing error bodies holds.
+		...(fields && Object.keys(fields).length > 0 ? { fields } : {}),
 	},
 	meta: {
 		timestamp: new Date().toISOString(),
@@ -133,12 +153,20 @@ export const httpError = (
 };
 
 // Controllers report a missing record as "<Thing> not found"; that's a 404 on every route.
+// Pass the whole result (not `result.err`) to forward its `fields`.
 export const sendResultErr = (
 	res: Response,
-	err: string,
+	result: string | { err: string; fields?: Record<string, string> },
 	status = 400,
 	code: ErrorCode = ErrorCodes.VALIDATION_ERROR,
-) =>
-	/ not found$/.test(err)
+) => {
+	const err = typeof result === "string" ? result : result.err;
+	const fields = typeof result === "string" ? undefined : result.fields;
+	return / not found$/.test(err)
 		? res.status(404).json(createErrorResponse(ErrorCodes.NOT_FOUND, err))
-		: res.status(status).json(createErrorResponse(code, err));
+		: res.status(status).json(createErrorResponse(code, err, undefined, undefined, fields));
+};
+
+// Prisma's messages carry query and schema internals; let those reach the 500 handler.
+export const isClientMessage = (e: unknown): e is Error =>
+	e instanceof Error && !e.name.startsWith("PrismaClient");

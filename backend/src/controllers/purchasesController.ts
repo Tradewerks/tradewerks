@@ -1,6 +1,7 @@
 import { isModuleOn } from "../services/entitlementService.js";
 import { ZodError } from "zod";
 import { db, generatePurchaseNumber } from "../db.js";
+import { isClientMessage } from "../types/responses.js";
 import { getScopedDb, getUserContext, type UserContext } from "../lib/context.js";
 import {
 	createPurchaseSchema,
@@ -229,7 +230,7 @@ function toErr(err: unknown): { err: string } {
 	if (err instanceof ZodError) {
 		return { err: `Validation failed: ${err.issues.map((i) => i.message).join(", ")}` };
 	}
-	if (err instanceof Error) return { err: err.message };
+	if (isClientMessage(err)) return { err: err.message };
 	throw err;
 }
 
@@ -384,6 +385,20 @@ export async function createPurchase(
 		const parsed = createPurchaseSchema.parse(data);
 		const sdb = getScopedDb(orgId);
 
+		if (parsed.supplier_id) {
+			const supplier = await sdb.supplier.findFirst({
+				where: { id: parsed.supplier_id },
+				select: { id: true },
+			});
+			if (!supplier) return { err: "Validation failed: unknown supplier" };
+		}
+		if (parsed.tax_group_id) {
+			const taxGroup = await sdb.tax_group.findFirst({
+				where: { id: parsed.tax_group_id },
+				select: { id: true }
+			});
+			if (!taxGroup) return { err: "Validation failed: unknown tax group"};
+		}
 		const jobIds = parsed.allocations?.map((a) => a.job_id) ?? [];
 		if (new Set(jobIds).size !== jobIds.length) {
 			return { err: "Validation failed: duplicate job in allocations" };
@@ -605,6 +620,13 @@ export async function updatePurchase(
 				select: { id: true },
 			});
 			if (!supplier) return { err: "Validation failed: unknown supplier" };
+		}
+		if (parsed.tax_group_id) {
+			const taxGroup = await sdb.tax_group.findFirst({
+				where: { id: parsed.tax_group_id },
+				select: { id: true }
+			});
+			if (!taxGroup) return { err: "Validation failed: unknown tax group"};
 		}
 		if (parsed.allocations) {
 			const jobIds = parsed.allocations.map((a) => a.job_id);

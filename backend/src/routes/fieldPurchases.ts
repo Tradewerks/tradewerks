@@ -28,6 +28,7 @@ import {
 	createRefund,
 	settleRefund,
 	SCANS_USED_UP,
+	SUPPLIER_REQUIRED,
 } from "../controllers/fieldPurchasesController.js";
 import { requirePermission, requireAnyPermission } from "../lib/requirePermissions.js";
 
@@ -42,6 +43,9 @@ function sendControllerErr(res: Response, err: string) {
 	// Same status and code as the AI meter, so a client can tell "used up" from a bad request.
 	if (err === SCANS_USED_UP)
 		return res.status(429).json(createErrorResponse(ErrorCodes.QUOTA_EXCEEDED, err));
+	// A 400 like any state refusal, but with its own code: the fix is to link a supplier.
+	if (err === SUPPLIER_REQUIRED)
+		return res.status(400).json(createErrorResponse(ErrorCodes.SUPPLIER_REQUIRED, err));
 	const notFound = err.includes("not found");
 	const forbidden =
 		err.startsWith("You can only") || err.startsWith("You cannot") || err.startsWith("Only a");
@@ -53,7 +57,7 @@ function sendControllerErr(res: Response, err: string) {
 				notFound
 					? ErrorCodes.NOT_FOUND
 					: forbidden
-						? ErrorCodes.INVALID_CREDENTIALS
+						? ErrorCodes.FORBIDDEN
 						: ErrorCodes.VALIDATION_ERROR,
 				err,
 			),

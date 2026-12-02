@@ -1,49 +1,11 @@
 import { useId } from "react";
-import { DISPOSITION_LABELS, type FieldPurchaseDisposition } from "../../../types/fieldPurchases";
+import { useTranslation } from "react-i18next";
+import { PackagePlus, Truck, Undo2, Warehouse, Wrench } from "lucide-react";
+import type { FieldPurchaseDisposition } from "../../../types/fieldPurchases";
 import { dispositionSentence } from "../../fieldPurchases/dispositionSummary";
 import { isNegativeLine, type LineDraft, type SheetDisposition } from "./lineDrafts";
-
-const SEGMENT =
-	"min-h-11 min-w-0 flex-1 truncate px-2 text-sm font-medium transition-colors duration-150 ease-out disabled:opacity-60";
-const ON = "bg-primary text-on-primary";
-const OFF = "bg-base text-text-secondary hover:bg-surface";
-
-/** Two or more answers side by side, one tap each — gloved, at a counter. */
-function Segmented<T extends string>({
-	labelledBy,
-	options,
-	value,
-	disabled,
-	onPick,
-}: {
-	labelledBy: string;
-	options: { value: T; label: string }[];
-	value: T;
-	disabled?: boolean;
-	onPick: (v: T) => void;
-}) {
-	return (
-		<div
-			role="radiogroup"
-			aria-labelledby={labelledBy}
-			className="flex overflow-hidden rounded-md border border-border"
-		>
-			{options.map((o, i) => (
-				<button
-					key={o.value || "none"}
-					type="button"
-					role="radio"
-					aria-checked={o.value === value}
-					disabled={disabled}
-					onClick={() => onPick(o.value)}
-					className={`${SEGMENT} ${i > 0 ? "border-l border-border" : ""} ${o.value === value ? ON : OFF}`}
-				>
-					{o.label}
-				</button>
-			))}
-		</div>
-	);
-}
+import Segmented from "./Segmented";
+import { FOLLOW_BUTTON } from "./followButton";
 
 /**
  * The receipt's stock & billing answer, asked once for every line. Lines follow it
@@ -67,6 +29,7 @@ export default function BulkDispositionBar({
 	onMatchAll: () => void;
 }) {
 	const id = useId();
+	const { t } = useTranslation();
 
 	if (!editable) {
 		const sentence = dispositionSentence(
@@ -75,13 +38,13 @@ export default function BulkDispositionBar({
 				vehicleName: l.disposition_vehicle_id
 					? l.disposition_vehicle_id === myVehicle?.id
 						? myVehicle.name
-						: "your truck"
+						: t("stock.yourTruck")
 					: null,
 			}))
 		);
 		return sentence ? (
 			<p className="mb-3 text-xs text-text-secondary">
-				<span className="text-text-muted">Stock &amp; billing · </span>
+				<span className="text-text-muted">{t("stock.titleDot")}</span>
 				{sentence}
 			</p>
 		) : null;
@@ -107,9 +70,9 @@ export default function BulkDispositionBar({
 		});
 
 	return (
-		<div className="mb-3 rounded-lg border border-border bg-surface p-2.5">
+		<div className="mb-3 rounded-lg border border-border bg-surface p-3">
 			<p id={`${id}-what`} className="mb-1.5 text-xs text-text-muted">
-				Stock &amp; billing · all items
+				{t("stock.allItemsLabel")}
 			</p>
 			<Segmented
 				labelledBy={`${id}-what`}
@@ -118,62 +81,50 @@ export default function BulkDispositionBar({
 				// The job first: it is the ordinary answer.
 				options={(["non_stock", "receive"] as const).map((k) => ({
 					value: k,
-					label: DISPOSITION_LABELS[k],
+					label: t(`stock.disposition.${k}`),
+					icon: k === "receive" ? PackagePlus : Wrench,
 				}))}
 			/>
 
 			{value.disposition === "receive" && (
-				<div className="mt-2">
-					<p id={`${id}-dest`} className="mb-1 text-xs text-text-muted">
-						Goes onto
+				<div className="mt-3 border-l-2 border-primary-border pl-3">
+					<p id={`${id}-dest`} className="mb-1.5 text-xs text-text-muted">
+						{t("stock.goesOnto")}
 					</p>
 					<Segmented
 						labelledBy={`${id}-dest`}
 						value={value.vehicleId}
 						onPick={(vehicleId) => onChange({ ...value, vehicleId })}
 						options={[
-							{ value: "", label: "Warehouse" },
+							{ value: "", label: t("stock.warehouse"), icon: Warehouse },
 							...(myVehicle
-								? [{ value: myVehicle.id, label: myVehicle.name }]
+								? [{ value: myVehicle.id, label: myVehicle.name, icon: Truck }]
 								: []),
 						]}
 					/>
 					{!myVehicle && (
-						<p className="mt-1 text-xs text-text-muted">
-							No truck assigned — ask dispatch to sign you onto one to
-							stock it.
+						<p className="mt-1.5 text-xs text-text-muted">
+							{t("stock.noTruck")}
 						</p>
 					)}
 				</div>
 			)}
 
 			{(pinned > 0 || exempt > 0) && (
-				<div
-					role="status"
-					className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-text-muted"
-				>
+				<div className="mt-2.5 flex items-center gap-3">
+					<p role="status" className="min-w-0 flex-1 text-xs text-text-muted">
+						{[
+							pinned > 0 ? t("stock.setSeparately", { count: pinned }) : "",
+							exempt > 0 ? t("stock.discountsStay", { count: exempt }) : "",
+						]
+							.filter(Boolean)
+							.join(" · ")}
+					</p>
 					{pinned > 0 && (
-						<>
-							<span>
-								{pinned} item{pinned === 1 ? "" : "s"} set
-								separately
-							</span>
-							<span aria-hidden>·</span>
-							<button
-								type="button"
-								onClick={onMatchAll}
-								className="inline-flex min-h-9 items-center font-medium text-primary underline-offset-2 hover:underline"
-							>
-								Make all match
-							</button>
-						</>
-					)}
-					{pinned > 0 && exempt > 0 && <span aria-hidden>·</span>}
-					{exempt > 0 && (
-						<span>
-							{exempt} discount{exempt === 1 ? " stays" : "s stay"} on
-							the job
-						</span>
+						<button type="button" onClick={onMatchAll} className={`${FOLLOW_BUTTON} h-9 text-xs`}>
+							<Undo2 aria-hidden size={14} />
+							{t("stock.makeAllMatch")}
+						</button>
 					)}
 				</div>
 			)}

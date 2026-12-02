@@ -37,7 +37,15 @@ export const getAllInventory = async (
 export type LinkageEntity = "quote" | "job" | "job_visit" | "recurring_plan" | "invoice";
 
 /** How confident a name -> catalog guess is: exact beats fold beats code. */
-export type LinkageMatchTier = "exact" | "case_insensitive" | "code";
+export type LinkageMatchTier = "exact" | "case_insensitive" | "code" | "similar";
+
+/** A near-miss catalog item for a name or provisional part — listed, never pre-selected. */
+export interface LinkageSuggestion {
+	inventory_item_id: string;
+	name: string;
+	sku: string | null;
+	tier: LinkageMatchTier;
+}
 
 export interface LinkageCandidate {
 	name: string;
@@ -52,6 +60,8 @@ export interface LinkageCandidate {
 		sku: string | null;
 		tier: LinkageMatchTier;
 	} | null;
+	/** Up to three other near matches; the queue fills it, `[]` when there are none. */
+	suggestions: LinkageSuggestion[];
 	/** Only the reconcile queue fills this; the bare audit endpoint does not. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -100,6 +110,8 @@ export interface ReconcileProvisionalRow {
 	vehicle_stocks: { qty_on_hand: number; vehicle: { id: string; name: string } }[];
 	lines: number;
 	value: number;
+	/** Up to three catalog items this part may duplicate. */
+	suggestions: LinkageSuggestion[];
 	/** Only the reconcile queue fills this; the bare audit endpoint does not. */
 	field_purchases?: ReconcilePurchaseOrigin[];
 }
@@ -245,7 +257,8 @@ export interface ReconcileTarget {
 	name: string;
 	sku: string | null;
 	unit: string;
-	cost: number | null;
+	// Absent for technicians.
+	cost?: number | null;
 	provisional: boolean;
 }
 
@@ -274,12 +287,14 @@ export const searchCatalog = async (params?: {
 export const getReconcileTargets = async (params?: {
 	q?: string;
 	exclude_id?: string;
+	exclude_provisional?: boolean;
 	limit?: number;
 }): Promise<ReconcileTarget[]> => {
 	const response = await api.get<ApiResponse<ReconcileTarget[]>>("/inventory/reconcile/targets", {
 		params: queryParams({
 			q: params?.q || undefined,
 			exclude_id: params?.exclude_id,
+			exclude_provisional: params?.exclude_provisional ? "true" : undefined,
 			limit: params?.limit ? String(params.limit) : undefined,
 		}),
 	});
@@ -511,6 +526,58 @@ export const adjustStock = async (
 	}
 
 	return response.data.data!;
+};
+
+export interface DuplicateMatch {
+	id: string;
+	name: string;
+	sku: string | null;
+	is_active: boolean;
+	provisional: boolean;
+}
+
+export interface DuplicateCheckResult {
+	exact_name: DuplicateMatch[];
+	similar_name: DuplicateMatch[];
+	sku: DuplicateMatch | null;
+	barcode: DuplicateMatch | null;
+}
+
+export const checkInventoryDuplicates = async (params: {
+	name: string;
+	sku: string;
+	barcode: string;
+	exclude_id?: string;
+}): Promise<DuplicateCheckResult> => {
+	const response = await api.get<ApiResponse<DuplicateCheckResult>>("/inventory/duplicate-check", {
+		params: queryParams({
+			name: params.name || undefined,
+			sku: params.sku || undefined,
+			barcode: params.barcode || undefined,
+			exclude_id: params.exclude_id,
+		}),
+	});
+
+	if (!response.data.success || !response.data.data) {
+		throw new Error(response.data.error?.message || "Failed to check for duplicates");
+	}
+
+	return response.data.data;
+};
+
+/** Distinct category or location values in use, for the item form's suggestions. */
+export const getInventoryFieldValues = async (
+	field: "category" | "location",
+): Promise<string[]> => {
+	const response = await api.get<ApiResponse<string[]>>("/inventory/field-values", {
+		params: { field },
+	});
+
+	if (!response.data.success || !response.data.data) {
+		throw new Error(response.data.error?.message || "Failed to load suggestions");
+	}
+
+	return response.data.data;
 };
 
 export const scanInventoryItem = async (code: string): Promise<InventoryItem> => {

@@ -8,23 +8,33 @@ import {
 import { Request } from "express";
 import { logActivity, buildChanges } from "../services/logger.js";
 import { parentBreadcrumb } from "./logsController.js";
-import { Prisma } from "../../generated/prisma/client.js";
+import {
+	Prisma,
+	type quote_status,
+	type request_status,
+} from "../../generated/prisma/client.js";
 import { log } from "../services/appLogger.js";
 import {
 	assertValidQuoteTransition,
+	DocumentRuleError,
 	InvalidTransitionError,
 	isQuoteFinalizingTransition,
+	REQUEST_QUOTABLE_INTO,
 } from "../lib/statusTransitions.js";
 import { getScopedDb, type UserContext } from "../lib/context.js";
 import { fillCoords } from "../lib/geocode.js";
-import { assertInventoryItemsInOrg } from "../lib/inventory.js";
+import {
+	assertInventoryItemsInOrg,
+	findForeignInventoryItemIds,
+	unknownInventoryItemsMessage,
+} from "../lib/inventory.js";
 import {
 	applyInventoryTaxable,
 	applyInventoryTaxableToNewLines,
 	lineTaxFieldsForCreate,
 	lineTaxFieldsForUpdate,
 } from "../lib/inventoryTaxable.js";
-import { assertTaxGroupsInOrg } from "../lib/taxHelpers.js";
+import { assertTaxGroupsInOrg, findForeignTaxGroupIds } from "../lib/taxHelpers.js";
 import { resolveDocumentLineage } from "../lib/documentLineage.js";
 import { formatCurrency } from "../lib/money.js";
 import { SOLD_BY_QUOTE_JOBS } from "../services/disputeAdapters.js";
@@ -51,6 +61,10 @@ import {
 	choiceActor,
 	keptFamily,
 } from "../lib/addressTaxChoice.js";
+import { isClientMessage } from "../types/responses.js";
+import { priority as Priority, quote_status as QuoteStatus } from "../../generated/prisma/enums.js";
+import { type ListSpec, type ParsedList } from "../lib/listQuery.js";
+import { andOfOrs, containsInsensitive, enumListParam, singleParam } from "../lib/listSearch.js";
 
 // Matches the frontend's isQuoteEditable.
 const EDITABLE_QUOTE_STATUSES: ReadonlySet<string> = new Set(["Draft", "Issued", "Sent", "Viewed"]);
@@ -86,6 +100,104 @@ async function lockQuoteTaxSnapshot(
 	return lockDocumentTaxSnapshot("quote", quoteId, organizationId, tx, lockedAt);
 }
 
+export const QUOTE_LIST_SPEC = {
+	sortable: [
+		"created_at",
+		"quote_number",
+		"total",
+		"expires_at",
+		"status",
+		"priority",
+		"client",
+	] as const,
+	defaultSort: "created_at" as const,
+	defaultDir: "desc" as const,
+	statuses: Object.values(QuoteStatus),
+} satisfies ListSpec<string, quote_status>;
+
+type QuoteListQuery = ParsedList<
+	(typeof QUOTE_LIST_SPEC.sortable)[number],
+	quote_status
+>;
+
+// Beyond the shared contract: the Quotes page also filters by priority, client
+// and request, and tells us whether the caller chose a sort (none = status order).
+export const parseQuoteListExtras = (query: Request["query"]) => ({
+	priority: enumListParam(query, "priority", Object.values(Priority)),
+	client_id: singleParam(query, "client_id"),
+	request_id: singleParam(query, "request_id"),
+	// Pickers ask for live quotes only; the Quotes page lists every one.
+	activeOnly: singleParam(query, "active") === "true",
+	explicitSort: singleParam(query, "sort") !== undefined,
+});
+
+// The list row never reads a dispute flag, so none is selected.
+const QUOTE_LIST_SELECT = {
+	id: true,
+	quote_number: true,
+	title: true,
+	status: true,
+	priority: true,
+	// The table's Property column.
+	address: true,
+	total: true,
+	client_id: true,
+	request_id: true,
+	expires_at: true,
+	created_at: true,
+	updated_at: true,
+	client: { select: { id: true, name: true } },
+} satisfies Prisma.quoteSelect;
+
+// No chosen sort: status in lifecycle order, newest first within a status.
+const quoteOrderBy = (
+	parsed: QuoteListQuery,
+	explicitSort: boolean,
+): Prisma.quoteOrderByWithRelationInput[] => {
+	if (!explicitSort) return [{ status: "asc" }, { created_at: "desc" }, { id: "asc" }];
+	const primary: Prisma.quoteOrderByWithRelationInput =
+		parsed.sort === "client" ? { client: { name: parsed.dir } } : { [parsed.sort]: parsed.dir };
+	// id breaks ties so a page boundary never repeats or drops a row.
+	return [primary, { id: "asc" }];
+};
+
+export const getQuotesPage = async (
+	organizationId: string,
+	parsed: QuoteListQuery,
+	extras: ReturnType<typeof parseQuoteListExtras>,
+) => {
+	const sdb = getScopedDb(organizationId);
+	const where: Prisma.quoteWhereInput = {
+		...(parsed.status && { status: { in: parsed.status } }),
+		...(extras.priority && { priority: { in: extras.priority } }),
+		...(extras.client_id && { client_id: extras.client_id }),
+		...(extras.request_id && { request_id: extras.request_id }),
+		...(extras.activeOnly && { is_active: true }),
+		...((parsed.from || parsed.to) && {
+			created_at: {
+				...(parsed.from && { gte: parsed.from }),
+				...(parsed.to && { lt: parsed.to }),
+			},
+		}),
+		...andOfOrs<Prisma.quoteWhereInput>(parsed.q, (term) => [
+			{ quote_number: containsInsensitive(term) },
+			{ title: containsInsensitive(term) },
+			{ client: { name: containsInsensitive(term) } },
+			{ address: containsInsensitive(term) },
+		]),
+	};
+	const [rows, total] = await Promise.all([
+		sdb.quote.findMany({
+			where,
+			select: QUOTE_LIST_SELECT,
+			orderBy: quoteOrderBy(parsed, extras.explicitSort),
+			skip: parsed.skip,
+			take: parsed.take,
+		}),
+		sdb.quote.count({ where }),
+	]);
+	return { rows, total };
+};
 
 export const getAllQuotes = async (organizationId: string) => {
 	const sdb = getScopedDb(organizationId);
@@ -202,7 +314,7 @@ export const insertQuote = async (req: Request, organizationId: string, context?
 			});
 
 			if (!client) {
-				throw new Error("Client not found");
+				throw new DocumentRuleError("Client not found");
 			}
 
 			let address = parsed.address;
@@ -219,7 +331,10 @@ export const insertQuote = async (req: Request, organizationId: string, context?
 				});
 
 				if (!request) {
-					throw new Error("Request not found");
+					throw new DocumentRuleError("Request not found");
+				}
+				if (request.client_id !== parsed.client_id) {
+					throw new DocumentRuleError("This request belongs to a different client.");
 				}
 
 				// Inherit fields from request if not explicitly provided
@@ -239,40 +354,65 @@ export const insertQuote = async (req: Request, organizationId: string, context?
 					description = request.description;
 				}
 
-				// Update request status to show it has been quoted
-				await tx.request.update({
-					where: { id: parsed.request_id },
-					data: { status: "Quoted" },
-				});
+				if (request.status === "ConvertedToJob" || request.status === "Cancelled") {
+					throw new DocumentRuleError(
+						"This request is closed. Reopen it before quoting.",
+						"WRONG_STATE",
+					);
+				}
 
-				await logActivity({
-					event_type: "request.quoted",
-					action: "converted",
-					entity_type: "request",
-					entity_id: parsed.request_id,
-					organization_id: organizationId,
-					actor_type: context?.techId
-						? "technician"
-						: context?.dispatcherId
-							? "dispatcher"
-							: "system",
-					actor_id: context?.techId || context?.dispatcherId,
-					changes: {
-						status: { old: request.status, new: "Quoted" },
-					},
-					ip_address: context?.ipAddress,
-					user_agent: context?.userAgent,
-				});
+				// Conditional, as the read above is unlocked: a job conversion or
+				// cancel committing in between must not be overwritten to Quoted.
+				const quoted = (REQUEST_QUOTABLE_INTO as readonly string[]).includes(request.status)
+					? await tx.request.updateMany({
+							where: {
+								id: parsed.request_id,
+								status: { in: [...REQUEST_QUOTABLE_INTO] },
+							},
+							data: { status: "Quoted" },
+						})
+					: { count: 0 };
+				if (quoted.count === 0) {
+					const fresh = await tx.request.findFirst({
+						where: { id: parsed.request_id },
+						select: { status: true },
+					});
+					if (fresh?.status === "ConvertedToJob" || fresh?.status === "Cancelled") {
+						throw new DocumentRuleError(
+							"This request is closed. Reopen it before quoting.",
+							"WRONG_STATE",
+						);
+					}
+				} else {
+					await logActivity({
+						event_type: "request.quoted",
+						action: "converted",
+						entity_type: "request",
+						entity_id: parsed.request_id,
+						organization_id: organizationId,
+						actor_type: context?.techId
+							? "technician"
+							: context?.dispatcherId
+								? "dispatcher"
+								: "system",
+						actor_id: context?.techId || context?.dispatcherId,
+						changes: {
+							status: { old: request.status, new: "Quoted" },
+						},
+						ip_address: context?.ipAddress,
+						user_agent: context?.userAgent,
+					});
+				}
 			}
 
 			if (!address) {
-				throw new Error("Address is required for quote");
+				throw new DocumentRuleError("Address is required for quote");
 			}
 			if (!title) {
-				throw new Error("Title is required for quote");
+				throw new DocumentRuleError("Title is required for quote");
 			}
 			if (!description) {
-				throw new Error("Description is required for quote");
+				throw new DocumentRuleError("Description is required for quote");
 			}
 
 			const quoteNumber = await generateQuoteNumber(tx, organizationId);
@@ -318,16 +458,20 @@ export const insertQuote = async (req: Request, organizationId: string, context?
 				data: quoteData,
 			});
 			if (parsed.line_items && parsed.line_items.length > 0) {
-				await assertInventoryItemsInOrg(
+				const foreignItems = await findForeignInventoryItemIds(
 					tx,
 					organizationId,
 					parsed.line_items.map((i) => i.inventory_item_id),
 				);
-				await assertTaxGroupsInOrg(
-					tx as unknown as Prisma.TransactionClient,
+				if (foreignItems.length > 0) {
+					throw new DocumentRuleError(unknownInventoryItemsMessage(foreignItems));
+				}
+				const foreignGroups = await findForeignTaxGroupIds(
+					tx,
 					organizationId,
 					parsed.line_items.map((i) => i.tax_group_id),
 				);
+				if (foreignGroups.length > 0) throw new DocumentRuleError("Tax group not found");
 				const lineItems = await applyInventoryTaxable(
 					tx,
 					organizationId,
@@ -408,7 +552,10 @@ export const insertQuote = async (req: Request, organizationId: string, context?
 					.join(", ")}`,
 			};
 		}
-		if (e instanceof Error) {
+		if (e instanceof DocumentRuleError && e.code) {
+			return { err: e.message, code: e.code };
+		}
+		if (isClientMessage(e)) {
 			return { err: e.message };
 		}
 		log.error({ err: e }, "Insert quote error");
@@ -856,7 +1003,10 @@ export const updateQuote = async (
 					...(issuedAt !== undefined && { issued_at: issuedAt }),
 					...(isFirstSent && { sent_at: new Date() }),
 					...(isFirstViewed && { viewed_at: new Date() }),
-					...(isFirstApproved && { approved_at: new Date() }),
+					...(isFirstApproved && {
+						approved_at: new Date(),
+						approved_via: "staff",
+					}),
 					...(isFirstRejected && { rejected_at: new Date() }),
 				},
 				include: quoteDetailInclude,
@@ -872,38 +1022,30 @@ export const updateQuote = async (
 				);
 			}
 
-			// Sync request status if linked
-			if (quote.request_id && parsed.status) {
-				const requestStatusSync = async (newStatus: "QuoteApproved" | "QuoteRejected") => {
-					await tx.request.update({
-						where: { id: quote.request_id! },
-						data: { status: newStatus },
-					});
-					await logActivity({
-						event_type: newStatus === "QuoteApproved" ? "request.quote_approved" : "request.quote_rejected",
-						action: "updated",
-						entity_type: "request",
-						entity_id: quote.request_id!,
-						organization_id: organizationId,
+			let notifyDecision: (() => void) | null = null;
+			if (parsed.status === "Approved" || parsed.status === "Rejected") {
+				notifyDecision = await applyQuoteDecision(
+					tx as unknown as Prisma.TransactionClient,
+					organizationId,
+					parsed.status,
+					quote,
+					{
 						actor_type: context?.techId
 							? "technician"
 							: context?.dispatcherId
 								? "dispatcher"
 								: "system",
 						actor_id: context?.techId || context?.dispatcherId,
-						changes: {
-							status: { old: quote.request?.status ?? null, new: newStatus },
-						},
 						ip_address: context?.ipAddress,
 						user_agent: context?.userAgent,
-					});
-				};
-
-				if (parsed.status === "Approved") {
-					await requestStatusSync("QuoteApproved");
-				} else if (parsed.status === "Rejected") {
-					await requestStatusSync("QuoteRejected");
-				}
+					},
+					{
+						quoteNumber: existing.quote_number,
+						total: existing.total,
+						rejectionReason: parsed.rejection_reason,
+						excludeDispatcherId: context?.dispatcherId,
+					},
+				);
 			}
 
 			if (Object.keys(changes).length > 0) {
@@ -925,22 +1067,12 @@ export const updateQuote = async (
 				});
 			}
 
-			return quote;
+			return { quote, notifyDecision };
 		});
 
-		if (parsed.status !== existing.status && (parsed.status === "Approved" || parsed.status === "Rejected")) {
-			const approved = parsed.status === "Approved";
-			notifyDispatchers({
-				type: approved ? "quote_accepted" : "quote_declined",
-				title: `Quote ${existing.quote_number} ${approved ? "accepted" : "declined"}`,
-				body: approved
-					? `${formatCurrency(Number(existing.total))} quote was accepted.`
-					: (parsed.rejection_reason ?? "The client declined the quote."),
-				actionUrl: `/dispatch/quotes/${quoteId}`,
-			}, organizationId, context?.dispatcherId).catch(() => {});
-		}
+		if (parsed.status !== existing.status) updated.notifyDecision?.();
 
-		return { err: "", item: updated };
+		return { err: "", item: updated.quote };
 	} catch (e) {
 		if (e instanceof ZodError) {
 			return {
@@ -956,6 +1088,242 @@ export const updateQuote = async (
 		throw e;
 	}
 };
+
+interface QuoteDecisionActor {
+	actor_type: string;
+	actor_id?: string | null;
+	actor_name?: string | null;
+	ip_address?: string;
+	user_agent?: string;
+}
+
+/**
+ * The side effects of a quote becoming Approved or Rejected, for staff edits and
+ * customer links alike: syncs the linked request inside `tx` (only from a status
+ * REQUEST_TRANSITIONS allows), and returns the dispatcher notification, which
+ * the caller sends only after commit.
+ */
+async function applyQuoteDecision(
+	tx: Prisma.TransactionClient,
+	organizationId: string,
+	decision: "Approved" | "Rejected",
+	quote: {
+		id: string;
+		request_id: string | null;
+		request?: { status: string } | null;
+	},
+	actor: QuoteDecisionActor,
+	notice: {
+		quoteNumber: string;
+		total: Prisma.Decimal | number;
+		rejectionReason?: string | null;
+		body?: string;
+		excludeDispatcherId?: string;
+	},
+): Promise<() => void> {
+	const approved = decision === "Approved";
+	if (quote.request_id) {
+		const newStatus = approved ? "QuoteApproved" : "QuoteRejected";
+		const { count } = await tx.request.updateMany({
+			where: {
+				id: quote.request_id,
+				status: { notIn: CLOSED_REQUEST_STATUSES },
+			},
+			data: { status: newStatus },
+		});
+		if (count > 0) {
+			await logActivity({
+				event_type: approved
+					? "request.quote_approved"
+					: "request.quote_rejected",
+				action: "updated",
+				entity_type: "request",
+				entity_id: quote.request_id,
+				organization_id: organizationId,
+				...actor,
+				changes: {
+					status: {
+						old: quote.request?.status ?? null,
+						new: newStatus,
+					},
+				},
+			});
+		}
+	}
+	return () => {
+		notifyDispatchers(
+			{
+				type: approved ? "quote_accepted" : "quote_declined",
+				title: `Quote ${notice.quoteNumber} ${approved ? "accepted" : "declined"}`,
+				body:
+					notice.body ??
+					(approved
+						? `${formatCurrency(Number(notice.total))} quote was accepted.`
+						: (notice.rejectionReason ??
+							"The client declined the quote.")),
+				actionUrl: `/dispatch/quotes/${quote.id}`,
+			},
+			organizationId,
+			notice.excludeDispatcherId,
+		).catch(() => {});
+	};
+}
+
+/** Statuses a customer can still approve or decline from a public link. */
+export const QUOTE_RESPONDABLE_STATUSES = [
+	"Issued",
+	"Sent",
+	"Viewed",
+] as const satisfies readonly quote_status[];
+
+// Work already became a job, or the request was dropped: an online answer to a
+// sibling quote would contradict it.
+const CLOSED_REQUEST_STATUSES: request_status[] = ["ConvertedToJob", "Cancelled"];
+
+export function quoteCanRespond(
+	q: {
+		status: string;
+		expires_at: Date | null;
+		request?: { status: string } | null;
+	},
+	now = new Date(),
+): boolean {
+	return (
+		(QUOTE_RESPONDABLE_STATUSES as readonly string[]).includes(q.status) &&
+		(!q.expires_at || q.expires_at > now) &&
+		!(CLOSED_REQUEST_STATUSES as string[]).includes(q.request?.status ?? "")
+	);
+}
+
+/**
+ * A customer's approve/decline from a public link. The status change is one
+ * conditional update, so when two arrive at once only the first changes the row;
+ * the other sees zero rows, fires nothing, and gets the current status back.
+ * Null when the quote is not in the org.
+ */
+export async function respondToQuote(
+	organizationId: string,
+	quoteId: string,
+	p: {
+		action: "approve" | "decline";
+		name: string;
+		reason?: string;
+		ip?: string;
+		userAgent?: string;
+		linkId?: string;
+		contactId?: string | null;
+	},
+): Promise<{ status: quote_status } | null> {
+	const sdb = getScopedDb(organizationId);
+	const now = new Date();
+	const approve = p.action === "approve";
+	const name = p.name.trim();
+	const typedReason = p.reason?.trim() || null;
+	const reason = typedReason ?? "Declined online";
+	const actor: QuoteDecisionActor = {
+		actor_type: "customer",
+		actor_name: name,
+		ip_address: p.ip,
+		user_agent: p.userAgent,
+	};
+
+	const outcome = await sdb.$transaction(async (tx) => {
+		const before = await tx.quote.findFirst({
+			where: { id: quoteId },
+			select: { status: true },
+		});
+		if (!before) return null;
+		const { count } = await tx.quote.updateMany({
+			where: {
+				id: quoteId,
+				status: { in: [...QUOTE_RESPONDABLE_STATUSES] },
+				AND: [
+					{ OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
+					{
+						OR: [
+							{ request_id: null },
+							{
+								request: {
+									status: { notIn: CLOSED_REQUEST_STATUSES },
+								},
+							},
+						],
+					},
+				],
+			},
+			data: approve
+				? {
+						status: "Approved",
+						approved_at: now,
+						approved_by_name: name,
+						approved_via: "customer_link",
+					}
+				: {
+						status: "Rejected",
+						rejected_at: now,
+						rejection_reason: reason,
+					},
+		});
+		const after = await tx.quote.findFirst({
+			where: { id: quoteId },
+			select: {
+				id: true,
+				status: true,
+				quote_number: true,
+				total: true,
+				request_id: true,
+				request: { select: { status: true } },
+			},
+		});
+		if (!after) return null;
+		if (count === 0) return { status: after.status, notify: null };
+
+		await logActivity({
+			event_type: "quote.updated",
+			action: "updated",
+			entity_type: "quote",
+			entity_id: quoteId,
+			organization_id: organizationId,
+			...actor,
+			changes: {
+				status: { old: before.status, new: after.status },
+				...(approve
+					? {
+							approved_by_name: { old: null, new: name },
+							approved_total: {
+								old: null,
+								new: Number(after.total),
+							},
+						}
+					: { rejection_reason: { old: null, new: reason } }),
+				_quote_number: { old: null, new: after.quote_number },
+				_public_link_id: { old: null, new: p.linkId ?? null },
+				_contact_id: { old: null, new: p.contactId ?? null },
+			},
+		});
+		const notify = await applyQuoteDecision(
+			tx as unknown as Prisma.TransactionClient,
+			organizationId,
+			approve ? "Approved" : "Rejected",
+			after,
+			actor,
+			{
+				quoteNumber: after.quote_number,
+				total: after.total,
+				body: approve
+					? `${name} accepted the ${formatCurrency(Number(after.total))} quote online.`
+					: typedReason
+						? `${name} declined online: ${typedReason}`
+						: `${name} declined the quote online.`,
+			},
+		);
+		return { status: after.status, notify };
+	});
+
+	if (!outcome) return null;
+	outcome.notify?.();
+	return { status: outcome.status };
+}
 
 export const deleteQuote = async (id: string, organizationId: string, context?: UserContext) => {
 	try {

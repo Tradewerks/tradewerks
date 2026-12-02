@@ -297,6 +297,7 @@ enum recurring_plan_status {
   Paused
   Completed
   Cancelled
+  Expired
 }
 
 enum billing_mode {
@@ -416,6 +417,7 @@ enum followup_send_status {
   sent
   skipped
   failed
+  sending
 }
 
 enum email_template_category {
@@ -425,6 +427,14 @@ enum email_template_category {
   invoice_chase
   request_ack
   custom
+  visit_confirmed
+  visit_reminder
+  visit_rescheduled
+  visit_cancelled
+  tech_on_the_way
+  tech_running_late
+  visit_completed
+  review_request
 }
 
 enum project_status {
@@ -445,7 +455,9 @@ model organization {
   coords    Json?
   email     String?
   website   String?
-  tax_rate            Decimal @default(0) @db.Decimal(8, 6)
+  // https only (validated in the route); review requests stay off until it is set.
+  review_url String?
+  tax_rate           Decimal @default(0) @db.Decimal(8, 6)
   // "auto" | "manual" (Zod enum + DB CHECK). "auto" takes effect only while the org has the
   // tax_auto module; otherwise documents resolve exactly as in manual mode.
   tax_mode              String   @default("manual")
@@ -464,6 +476,11 @@ model organization {
   // signer before anything moves. Null disables the second sign-off entirely.
   field_purchase_second_signoff_threshold Decimal? @db.Decimal(10, 2)
   mfa_required        Boolean @default(false) // Require MFA for all users in this org
+  // Set when the admin deletes the organization. Every user is locked out at that
+  // moment; services/orgPurge.ts then removes the org and everything it owns,
+  // retrying on a timer until it succeeds.
+  deletion_requested_at DateTime?
+  deletion_attempts     Int     @default(0)
   entitlement         org_entitlement?
 
   logo_key String?
@@ -548,6 +565,11 @@ model organization {
   followup_enrollments followup_enrollment[]
   followup_sends       followup_send[]
   email_templates      email_template[]
+  contact_consents     contact_consent[]
+  public_links         public_link[]
+  customer_messages    customer_message[]
+  customer_notification_settings customer_notification_setting[]
+  sms_account          org_sms_account?
 
   assistant_conversations assistant_conversation[]
   document_disputes document_dispute[]
@@ -621,6 +643,7 @@ model contact {
   updated_at DateTime @updatedAt
 
   client_contacts client_contact[]
+  consents        contact_consent[]
 
   @@unique([organization_id, email])
   @@unique([organization_id, phone])
@@ -640,6 +663,7 @@ model client_contact {
   relationship String  @default("contact")
   is_primary   Boolean @default(false)
   is_billing   Boolean @default(false)
+  notify_visits Boolean @default(false)
 
   @@id([client_id, contact_id])
   @@index([contact_id])
@@ -680,7 +704,8 @@ model client {
   @@index([is_active])
   @@index([is_tax_exempt])
   @@index([created_at])
-  @@index([organization_id])
+  @@index([organization_id, last_activity])
+  @@index([organization_id, name])
 }
 
 model client_external_mapping {
@@ -766,6 +791,7 @@ model request {
   @@index([created_by_dispatcher_id])
   @@index([status, priority]) // Composite for "urgent pending requests"
   @@index([organization_id, created_at])
+  @@index([organization_id, status])
 }
 
 model request_note {
@@ -837,6 +863,9 @@ model quote {
 
   rejection_reason String?
 
+  approved_by_name String?
+  approved_via     String? // "staff" | "customer_link"
+
   tax_snapshot Json?
   tax_source        String?   // provider | cached_stale | manual_override | org_default | legacy | qb_ast
   tax_resolution_id String?
@@ -865,6 +894,8 @@ model quote {
   @@index([request_id, is_active])
   @@index([organization_id, created_at])
   @@index([tax_resolution_id])
+  @@index([organization_id, status])
+  @@index([status, expires_at])
   @@unique([organization_id, quote_number])
 }
 
@@ -1196,8 +1227,8 @@ model job_visit_technician {
   tech        technician @relation(fields: [tech_id], references: [id])
 
   @@id([visit_id, tech_id])
-  @@index([tech_id])
   @@index([visit_id])
+  @@index([tech_id, visit_id])
 }
 
 model visit_tech_time_entry {
@@ -1327,6 +1358,8 @@ model job_note_photo {
   photo_url   String
   photo_label String
   photo_name  String?
+  // Shown on the customer's visit page for the note's visit when set.
+  share_with_customer Boolean @default(false)
   created_at  DateTime @default(now())
 
   @@index([note_id])
@@ -1368,7 +1401,12 @@ model recurring_plan {
   updated_at      DateTime                @updatedAt
   created_by_dispatcher_id String?
   created_by_dispatcher    dispatcher?    @relation("RecurringPlanCreator", fields: [created_by_dispatcher_id], references: [id])
-  
+
+  default_technician_id String?
+  default_technician    technician?       @relation("RecurringPlanDefaultTech", fields: [default_technician_id], references: [id], onDelete: SetNull)
+  expiry_notified_at    DateTime?
+  last_topped_up_at     DateTime?
+
   rules            recurring_rule[]
   occurrences      recurring_occurrence[]
   line_items       recurring_plan_line_item[]
@@ -1381,6 +1419,8 @@ model recurring_plan {
   @@index([organization_id])
   @@index([starts_at])
   @@index([client_id, status])
+  @@index([status, ends_at])
+  @@index([default_technician_id])
 }
 
 model recurring_rule {
@@ -1427,7 +1467,12 @@ model recurring_occurrence {
   
   occurrence_start_at DateTime
   occurrence_end_at   DateTime
-  
+
+  // The rule-computed slot this row fills; never changes on reschedule (idempotency key)
+  original_start_at   DateTime
+  // false = legacy row whose original_start_at was copied from occurrence_start_at, not computed
+  slot_verified       Boolean           @default(true)
+
   status              occurrence_status @default(planned)
 
   // Per-occurrence scheduling constraints (copied from rule at generation; may be overridden on reschedule)
@@ -1451,7 +1496,8 @@ model recurring_occurrence {
   template_version    Int               @default(1)
   
   created_at          DateTime          @default(now())
-  
+
+  @@unique([recurring_plan_id, original_start_at])
   @@index([recurring_plan_id])
   @@index([occurrence_start_at])
   @@index([status])
@@ -2256,6 +2302,9 @@ model supplier_item {
   // The vendor's own part number — what you read off their quote and order by.
   // Rarely the same string as our SKU.
   vendor_sku String?
+  // normalizeProductCode(vendor_sku), app-maintained on every write (the receipt
+  // matcher compares this, not the raw string). Backfilled by the migration.
+  vendor_sku_key String?
 
   // Negotiated rate, entered by hand. Beats last_price in the forecast: a
   // contract is what you WILL pay, an observation is what you happened to pay.
@@ -2284,6 +2333,7 @@ model supplier_item {
   @@unique([supplier_id, inventory_item_id])
   @@index([organization_id, inventory_item_id])
   @@index([inventory_item_id, is_preferred])
+  @@index([organization_id, supplier_id, vendor_sku_key], map: "supplier_item_org_supplier_vsku_key_idx")
 }
 
 // Standalone lifecycle for a planned vendor purchase - distinct from
@@ -2508,6 +2558,8 @@ model field_purchase {
 
   // Vendor as it reads on the receipt.
   vendor_name String?
+  // Phone printed on the receipt; the key OCR resolves a supplier by.
+  vendor_phone String?
   // Resolved from the receipt when the vendor is one we already know. Stays NULL for
   // a counter nobody has set up as a supplier - normal for an emergency buy. Same
   // split as the ledger's supplier_id: the raw string is evidence, the FK is the join.
@@ -2616,6 +2668,15 @@ model field_purchase {
   @@unique([account_id, qb_purchase_id])
 }
 
+enum field_purchase_match_source {
+  vendor_sku
+  barcode
+  sku
+  alt_id
+  manual
+  declined
+}
+
 model field_purchase_line {
   id                String         @id @default(uuid())
   field_purchase_id String
@@ -2636,6 +2697,12 @@ model field_purchase_line {
   disposition_location   stock_location_type?
   disposition_vehicle_id String?
   disposition_vehicle    vehicle?               @relation("FieldPurchaseLineDispositionVehicle", fields: [disposition_vehicle_id], references: [id], onDelete: SetNull)
+
+  // The product code printed on the receipt line (raw as read/typed), and which
+  // catalog tier linked inventory_item_id from it. match_source is null when the
+  // line is unlinked; `manual` is a hand pick, `declined` a rejected suggestion.
+  product_code String?
+  match_source field_purchase_match_source?
 
   // Null on any technician-entered line, which after an edit is every line in the
   // replaced set.
@@ -2944,6 +3011,8 @@ model technician_notification {
   type          String     // "visit_assigned" | "visit_changed" | "visit_cancelled" | "dispatch_message"
   title         String
   body          String     @db.Text
+  // Values the app fills into the translated title/body; title/body stay as the English copy
+  vars          Json?
   action_url    String?
   read_at       DateTime?
   created_at    DateTime   @default(now())
@@ -2995,9 +3064,16 @@ model technician {
   cost_rate   Decimal?          @db.Decimal(10, 2)
   last_login  DateTime?
   deactivated_at DateTime? // null = active; counts as a technician seat
+  // Set when the person deleted their own account. The row stays, scrubbed of
+  // personal data, so the org's visits, time and pay history keep their owner.
+  // A deleted account is also deactivated and can never be reactivated.
+  deleted_at     DateTime?
   password_reset_token       String?   @unique
   password_reset_token_expires_at DateTime?
   theme       String            @default("system")
+  // Raw storage URL. Signed before it reaches customers (visit page) or message templates.
+  photo_url   String?
+  language    String            @default("en")
 
   organization_role_id String?
   organization_role    organization_role? @relation("TechnicianRole", fields: [organization_role_id], references: [id])
@@ -3025,6 +3101,7 @@ model technician {
   last_edited_quote_notes   quote_note[]   @relation("QuoteNoteEditor")
   created_recurring_plan_notes      recurring_plan_note[] @relation("RecurringPlanNoteCreator")
   last_edited_recurring_plan_notes  recurring_plan_note[] @relation("RecurringPlanNoteEditor")
+  default_for_recurring_plans       recurring_plan[]      @relation("RecurringPlanDefaultTech")
 
   recorded_invoice_payments    invoice_payment[]
   created_invoice_notes        invoice_note[]    @relation("InvoiceNoteCreator")
@@ -3075,6 +3152,8 @@ model dispatcher {
   description String
   last_login  DateTime?
   deactivated_at DateTime? // null = active; counts as a dispatcher seat
+  // Set when the person deleted their own account; see technician.deleted_at.
+  deleted_at     DateTime?
   email_verified_at         DateTime?
   email_verification_token  String?   @unique
   password_reset_token       String?   @unique
@@ -3273,7 +3352,9 @@ model log {
   @@index([timestamp])
   @@index([actor_type, actor_id])
   @@index([actor_type])
-  @@index([organization_id])
+  @@index([organization_id, timestamp])
+  // Plus expression index log_parent_breadcrumb_idx (entity_type, changes #> '{_parent_id,new}'),
+  // SQL-only in migration 20261125120000_data_layer_scale_indexes.
 }
 
 model external_sync_log {
@@ -3309,6 +3390,8 @@ model invoice_schedule {
   memo_template     String?
   next_invoice_at   DateTime?
   last_invoiced_at  DateTime?
+  last_failure_at      DateTime?
+  last_failure_message String?
   is_active         Boolean                        @default(true)
   created_at        DateTime                       @default(now())
   updated_at        DateTime                       @updatedAt
@@ -3365,6 +3448,8 @@ model invoice {
   qb_sync_status           qb_sync_status @default(not_synced)
   qb_tax_amount            Decimal?       @db.Decimal(10, 2) // QuickBooks' TotalTax read back at last push
   account_id               String         @default("")
+  qb_diverged_at           DateTime?      // set when this app and QuickBooks disagree in a way a re-push cannot fix
+  qb_diverged_reason       String?        // refund_not_in_qb | qb_payment_delete_failed | qb_payment_overapplied
 
   version             Int      @default(1)
   previous_invoice_id String?  @unique
@@ -3399,6 +3484,8 @@ model invoice {
   @@index([organization_id, issue_date])
   @@index([adjusts_invoice_id])
   @@index([tax_resolution_id])
+  @@index([organization_id, qb_diverged_at])
+  @@index([organization_id, status])
   @@unique([organization_id, invoice_number])
   @@unique([account_id, qb_invoice_id])
   @@unique([account_id, qb_credit_memo_id])
@@ -3466,13 +3553,13 @@ model invoice_payment {
   recorded_by_tech_id       String?
   recorded_by_tech          technician? @relation(fields: [recorded_by_tech_id], references: [id], onDelete: SetNull)
   created_at                DateTime    @default(now())
-  qb_payment_id             String?     // uniqueness via @@unique([account_id, qb_payment_id])
+  qb_payment_id             String?     // one QB payment applied to several invoices is one row per invoice: @@unique([account_id, qb_payment_id, invoice_id])
   account_id                String      @default("")
 
   @@index([invoice_id])
   @@index([paid_at])
   @@index([recorded_by_tech_id])
-  @@unique([account_id, qb_payment_id])
+  @@unique([account_id, qb_payment_id, invoice_id])
 }
 
 model invoice_note {
@@ -3589,8 +3676,13 @@ model followup_send {
   opened_at           DateTime?
   open_count          Int      @default(0)
   error               String?
+  // The enrollment's anchor_at when this send began; lets a rescheduled visit send the same step again.
+  anchor_at           DateTime?
   created_at          DateTime @default(now())
 
+  // Partial unique index followup_send_one_live_per_step (enrollment_id, step_id,
+  // COALESCE(anchor_at, epoch)) WHERE status NOT IN ('failed','skipped') lives only in
+  // migrations/20261117120000_followup_send_sending; Prisma can't express it.
   @@index([enrollment_id])
   @@index([organization_id])
   @@index([step_id])
@@ -3612,12 +3704,130 @@ model email_template {
   // Editable plain-text alternative (text/plain MIME part). NULL = auto-generate
   // from the HTML at send time.
   text                     String?  @db.Text
+  sms_body                 String?  @db.Text
   updated_by_dispatcher_id String?
   created_at               DateTime @default(now())
   updated_at               DateTime @updatedAt
 
   @@unique([organization_id, category])
   @@index([organization_id])
+}
+
+// One row per contact+channel. No row: email is allowed, sms is not.
+// CHECKs channel IN ('email','sms'), status IN ('subscribed','unsubscribed') and
+// source IN (...) live only in migrations/20261118120000_contact_consent_public_link.
+model contact_consent {
+  id              String   @id @default(uuid())
+  organization_id String
+  organization    organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  contact_id      String
+  contact         contact  @relation(fields: [contact_id], references: [id], onDelete: Cascade)
+  channel         String   // "email" | "sms"
+  status          String   // "subscribed" | "unsubscribed"
+  source          String   // "dispatcher" | "unsubscribe_link" | "sms_keyword" | "bounce" | "spam_complaint" | "provider"
+  source_detail   String?
+  changed_by_dispatcher_id String?
+  changed_at      DateTime @default(now())
+  created_at      DateTime @default(now())
+
+  @@unique([contact_id, channel])
+  @@index([organization_id])
+}
+
+// Public (unauthenticated) link tokens. Only the sha256 hash is stored.
+// CHECK purpose IN ('unsubscribe','quote','invoice','visit') lives only in
+// migrations/20261118120000_contact_consent_public_link.
+model public_link {
+  id              String    @id @default(uuid())
+  organization_id String
+  organization    organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  token_hash      String    @unique // sha256 hex; the token itself is never stored
+  purpose         String    // "unsubscribe" | "quote" | "invoice" | "visit"
+  entity_id       String    // contact id for unsubscribe; otherwise the document/visit id
+  contact_id      String?
+  expires_at      DateTime?
+  revoked_at      DateTime?
+  first_used_at   DateTime?
+  created_at      DateTime  @default(now())
+
+  @@index([organization_id, purpose, entity_id])
+}
+
+// Outbox for automatic customer messages. A row is claimed by the sweeper
+// (status queued -> sending) and never re-sent once the provider call started:
+// a row stuck in sending becomes unknown. CHECKs on direction, channel and status
+// live only in migrations/20261119120000_customer_message_outbox.
+model customer_message {
+  id              String   @id @default(uuid())
+  organization_id String
+  organization    organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  direction       String   @default("out") // "out" | "in"
+  event           String   // a CUSTOMER_EVENTS key, or "quote_sent" | "invoice_sent" | "inbound_sms"
+  channel         String   // "email" | "sms"
+  client_id       String?
+  contact_id      String?
+  recipient       String   // address or E.164 number at send time
+  entity_type     String   // "job_visit" | "job" | "quote" | "invoice" | "client" | "phone" (inbound text from an unknown number; entity_id is the E.164)
+  entity_id       String
+  dedupe_key      String
+  status          String   @default("queued") // queued | sending | sent | delivered | failed | skipped | unknown
+  skip_reason     String?
+  send_after      DateTime @default(now())
+  claimed_at      DateTime?
+  send_started_at DateTime? // set just before the provider call; only these rows can go stale as unknown
+  attempts        Int      @default(0)
+  provider_message_id String? @unique
+  subject         String?
+  body            String?  @db.Text // rendered text actually sent (sms body, or email text part)
+  segments        Int?
+  error           String?
+  sent_at         DateTime?
+  delivered_at    DateTime?
+  opened_at       DateTime?
+  created_at      DateTime @default(now())
+
+  @@unique([organization_id, dedupe_key, channel, recipient])
+  @@index([status, send_after])
+  @@index([organization_id, entity_type, entity_id])
+  @@index([organization_id, client_id, created_at])
+  @@index([organization_id, channel, recipient])
+}
+
+// No row for an event means both channels are off.
+model customer_notification_setting {
+  organization_id String
+  organization    organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  event           String
+  email_enabled   Boolean @default(false)
+  sms_enabled     Boolean @default(false)
+  config          Json    @default("{}")
+
+  @@id([organization_id, event])
+}
+
+// One Twilio subaccount per org (ISV model). Status moves forward through A2P
+// 10DLC registration; only "active" can send.
+model org_sms_account {
+  organization_id       String       @id
+  organization          organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  provider              String       @default("twilio")
+  status                String       @default("draft") // draft | submitted | brand_pending | campaign_pending | active | failed | suspended (CHECK in migration 20261120120000_org_sms_account)
+  failure_reason        String?
+  failed_step           String? // brand | campaign | number: which step a resubmit redoes (CHECK in migration 20261120120000_org_sms_account)
+  registration          Json         @default("{}") // the form the org filled in
+  subaccount_sid        String?      @unique
+  auth_token_enc        String? // encryptSecret(), key from SMS_TOKEN_ENCRYPTION_KEY
+  profile_sid           String?
+  brand_sid             String?
+  messaging_service_sid String?      @unique
+  campaign_sid          String?
+  phone_number          String? // E.164
+  phone_number_sid      String?
+  submitted_at          DateTime?
+  activated_at          DateTime?
+  last_polled_at        DateTime?
+  created_at            DateTime     @default(now())
+  updated_at            DateTime     @updatedAt
 }
 
 // ============================================================================
@@ -3684,6 +3894,18 @@ model sso_handoff {
   role        String
   expires_at  DateTime 
   created_at  DateTime  @default(now())
+}
+
+// Stored files whose rows are already gone (an organization purge). Recorded in
+// the purge's own transaction, so a crash between the commit and the storage call
+// cannot leave a deleted customer's files behind; the purge sweeper drains it.
+model storage_purge {
+  id         String   @id @default(uuid())
+  url        String
+  attempts   Int      @default(0)
+  created_at DateTime @default(now())
+
+  @@index([created_at])
 }
 
 // ============================================================================

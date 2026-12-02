@@ -1,5 +1,4 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
-import type { ZodError } from "zod";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import {
 	UpdateQuoteSchema,
 	type Quote,
@@ -7,9 +6,8 @@ import {
 	type UpdateQuoteLineItemInput,
 	isQuoteEditable,
 } from "../../types/quotes";
-import { type EditableLineItem, type Priority, PriorityValues } from "../../types/common";
+import { type EditableLineItem, type Priority } from "../../types/common";
 import type { GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import DatePicker from "../ui/DatePicker";
 import { UndoButton, UndoButtonTop } from "../ui/forms/UndoButton";
@@ -20,7 +18,16 @@ import {
 	useDeleteLineItemMutation,
 } from "../../hooks/useQuotes";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { isBlankLineItem, lineItemErrors } from "../ui/forms/lineItemErrors";
+import { LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
 import { errorMessage } from "../../util/util";
 import { rateToPercentInput } from "../../lib/formatTax";
 import LineItemsSection from "../ui/forms/LineItemsSection";
@@ -43,8 +50,12 @@ import { useDirtyTracking } from "../../hooks/forms/useDirtyTracking";
 import { useTaxGroups } from "../../hooks/useTaxGroups";
 import AddressTaxChoicePanel from "../tax/AddressTaxChoicePanel";
 import { useAddressTaxChoice } from "../tax/useAddressTaxChoice";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
 
 type Step = 1 | 2 | 3;
+
+// Step 3 (Finalize) has no required inputs of its own.
+const VALIDATED_STEPS = [1, 2] as const satisfies readonly Step[];
 
 interface EditQuoteProps {
 	isModalOpen: boolean;
@@ -58,16 +69,6 @@ const STEPS = [
 	{ id: 3 as Step, label: "Finalize" },
 ];
 
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v}>
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
-
 const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 	const updateQuote = useUpdateQuoteMutation();
 	const addLineItem = useAddLineItemMutation();
@@ -76,8 +77,21 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 
 	const [geoData, setGeoData] = useState<GeocodeResult>();
 	const [isLoading, setIsLoading] = useState(false);
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	// Schema/server backstop errors from the last submit. They can't be re-checked
+	// live, so editing a field clears its own. Step rules re-validate live instead.
+	const [schemaErrors, setErrors] = useState<FieldErrors>(NO_FIELD_ERRORS);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const clearError = useCallback(
+		(key: string) =>
+			setErrors((prev) => {
+				if (!(key in prev)) return prev;
+				const next = { ...prev };
+				delete next[key];
+				return next;
+			}),
+		[]
+	);
 
 	type FormFields = {
 		title: string;
@@ -174,34 +188,24 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 	const [validUntilDate, setValidUntilDate] = useState<Date | null>(null);
 	const [expiresAtDate, setExpiresAtDate] = useState<Date | null>(null);
 
-	const validateStep1 = useCallback((): boolean => {
-		return !!(
-			getValue("title").trim() &&
-			getValue("description").trim() &&
-			geoData?.address
-		);
+	const step1Errors = useMemo((): FieldErrors => {
+		const out: FieldErrors = {};
+		if (!getValue("title").trim()) out.title = "Required";
+		if (!getValue("description").trim()) out.description = "Required";
+		if (!geoData?.address) out.address = "Required";
+		return out;
 	}, [getValue, geoData]);
 
-	const validateStep2 = useCallback((): boolean => {
-		return activeLineItems.every(
-			(item) => item.name.trim() && item.quantity > 0 && item.unit_price >= 0
-		);
-	}, [activeLineItems]);
+	// Same rule as invoices: at least one real line; untouched new rows aren't saved.
+	const step2Errors = useMemo(
+		() => lineItemErrors(activeLineItems, { requireOne: true }),
+		[activeLineItems]
+	);
 
-	const validateStep = useCallback(
-		(step: Step): boolean => {
-			switch (step) {
-				case 1:
-					return validateStep1();
-				case 2:
-					return validateStep2();
-				case 3:
-					return true;
-				default:
-					return true;
-			}
-		},
-		[validateStep1, validateStep2]
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors =>
+			step === 1 ? step1Errors : step === 2 ? step2Errors : NO_FIELD_ERRORS,
+		[step1Errors, step2Errors]
 	);
 
 	const {
@@ -216,25 +220,31 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 		initialStep: 1 as Step,
 	});
 
-	const canGoNext = validateStep(currentStep);
-
-	const canGoToStep = useCallback(
-		(targetStep: Step): boolean => {
-			if (targetStep <= currentStep) return true;
-
-			for (let step = 1; step < targetStep; step++) {
-				if (!validateStep(step as Step)) {
-					return false;
-				}
-			}
-			return true;
-		},
-		[currentStep, validateStep]
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext,
+		goToStep,
+		freeJumps: true,
+	});
+	const errors = useMemo(
+		() => ({ ...schemaErrors, ...shownErrors }),
+		[schemaErrors, shownErrors]
 	);
 
 	useEffect(() => {
 		if (isModalOpen && quote) {
 			resetWizard();
+			resetValidation();
 
 			// Set originals for dirty tracking
 			const initialOriginals: FormFields = {
@@ -283,7 +293,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 				setGeoData(undefined);
 			}
 
-			setErrors(null);
+			setErrors(NO_FIELD_ERRORS);
 			setSubmitError(null);
 			resetAddressTax();
 
@@ -301,7 +311,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 		setLineItems,
 		setOriginals,
 		setFinancialOriginals,
-		resetAddressTax,
+		resetAddressTax, resetValidation,
 	]);
 
 	const handleChangeAddress = (result: GeocodeResult) => {
@@ -309,6 +319,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 			address: result.address,
 			coords: result.coords,
 		});
+		clearError("address");
 		addressTax.onAddressChange();
 	};
 
@@ -324,8 +335,6 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 
 	const invokeUpdate = async () => {
 		if (isLoading) return;
-
-
 
 		const updates: UpdateQuoteInput = {
 			title: getValue("title") !== quote.title ? getValue("title") : undefined,
@@ -350,11 +359,17 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 
 		const parseResult = UpdateQuoteSchema.safeParse(updates);
 		if (!parseResult.success) {
-			setErrors(parseResult.error);
-			console.error("Validation errors:", parseResult.error);
+			setErrors(zodFieldErrors(parseResult.error));
+			const step1 = ["title", "description", "address", "coords", "priority"];
+			if (parseResult.error.issues.some((i) => step1.includes(String(i.path[0])))) {
+				goToStep(1 as Step);
+			}
+			focusFirstInvalid();
 			return;
 		}
 
+		setErrors(NO_FIELD_ERRORS);
+		setSubmitError(null);
 		setIsLoading(true);
 
 		try {
@@ -372,7 +387,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 						quoteId: quote.id,
 						lineItemId: editableItem.entity_line_item_id,
 					});
-				} else if (editableItem.isNew) {
+				} else if (editableItem.isNew && !isBlankLineItem(item)) {
 					await addLineItem.mutateAsync({
 						quoteId: quote.id,
 						data: {
@@ -416,21 +431,6 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 		}
 	};
 
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (fieldErrors.length === 0) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
-	};
-
 	const stepContent = useMemo(() => {
 		switch (currentStep) {
 			case 1:
@@ -438,22 +438,35 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 					<div className="space-y-2 min-w-0">
 						{/* Title */}
 						<div className="min-w-0">
-							<label className="block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Title *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-title`}
+								messageId={`${fid}-title-msg`}
+								error={errors.title}
+								required
+								className={LABEL}
+							>
+								Title
+							</FieldLabel>
 							<div className="relative">
 								<input
+									id={`${fid}-title`}
 									type="text"
 									placeholder="Quote Title"
 									value={getValue("title")}
-									onChange={(e) =>
+									onChange={(e) => {
 										updateField(
 											"title",
 											e.target
 												.value
-										)
-									}
-									className="border border-border px-2.5 py-1 w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors pr-10 min-w-0"
+										);
+										clearError("title");
+									}}
+									aria-invalid={!!errors.title}
+									aria-describedby={describedBy(
+										`${fid}-title-msg`,
+										errors.title
+									)}
+									className={`border border-border px-2.5 py-1 w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors pr-10 min-w-0 ${errors.title ? FIELD_INVALID : ""}`}
 									disabled={isLoading}
 								/>
 								<UndoButton
@@ -464,7 +477,6 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 									disabled={isLoading}
 								/>
 							</div>
-							<ErrorDisplay path="title" />
 						</div>
 
 						{/* Client and Priority Row */}
@@ -482,70 +494,57 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 								</p>
 							</div>
 
-							<div className="min-w-0">
-								<label className="block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-									Priority
-								</label>
-								<div className="relative">
-									<Dropdown
-										entries={
-											PRIORITY_ENTRIES
-										}
-										value={getValue(
-											"priority"
-										)}
-										onChange={(
-											newValue
-										) =>
-											updateField(
-												"priority",
-												newValue as Priority
-											)
-										}
-										disabled={isLoading}
-										error={errors?.issues.some(
-											(e) =>
-												e
-													.path[0] ===
-												"priority"
-										)}
-									/>
+							<PrioritySelect
+								value={getValue("priority")}
+								onChange={(v) => {
+									updateField("priority", v);
+									clearError("priority");
+								}}
+								error={errors.priority}
+								disabled={isLoading}
+								trailing={
 									<UndoButton
-										show={isDirty(
-											"priority"
-										)}
-										onUndo={() =>
-											undoField(
-												"priority"
-											)
-										}
+										show={isDirty("priority")}
+										onUndo={() => undoField("priority")}
 										position="right-9"
 										disabled={isLoading}
 									/>
-								</div>
-								<ErrorDisplay path="priority" />
-							</div>
+								}
+							/>
 						</div>
 
 						{/* Description */}
 						<div className="min-w-0">
-							<label className="block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Description *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-description`}
+								messageId={`${fid}-description-msg`}
+								error={errors.description}
+								required
+								className={LABEL}
+							>
+								Description
+							</FieldLabel>
 							<div className="relative">
 								<textarea
+									id={`${fid}-description`}
 									placeholder="Quote Description"
 									value={getValue(
 										"description"
 									)}
-									onChange={(e) =>
+									onChange={(e) => {
 										updateField(
 											"description",
 											e.target
 												.value
-										)
-									}
-									className="border border-border px-2.5 py-1 w-full h-14 rounded bg-base text-text-primary text-sm resize-none focus:border-primary focus:outline-none transition-colors pr-10 min-w-0"
+										);
+										clearError("description");
+									}}
+									aria-invalid={!!errors.description}
+									aria-describedby={describedBy(
+										`${fid}-description-msg`,
+										errors.description
+									)}
+									className={`${TEXTAREA} h-14 lg:h-20 xl:h-24 pr-10 ${errors.description ? FIELD_INVALID : ""}`}
 									disabled={isLoading}
 								/>
 								<UndoButtonTop
@@ -560,7 +559,6 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 									disabled={isLoading}
 								/>
 							</div>
-							<ErrorDisplay path="description" />
 						</div>
 
 						{/* Address */}
@@ -568,11 +566,18 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 							className="relative min-w-0"
 							style={{ zIndex: 50 }}
 						>
-							<label className="block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Address *
-							</label>
+							<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`}
+								error={errors.address}
+								required
+								className={LABEL}
+							>
+								Address
+							</FieldLabel>
 							<div className="relative">
 								<AddressForm
+									id={`${fid}-address`}
+									error={!!(errors.address)}
+									aria-describedby={describedBy(`${fid}-address-msg`, errors.address)}
 									mode="edit"
 									originalValue={
 										quote.address || ""
@@ -589,8 +594,6 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 									}
 								/>
 							</div>
-							<ErrorDisplay path="address" />
-							<ErrorDisplay path="coords" />
 						</div>
 					</div>
 				);
@@ -598,8 +601,8 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 			case 2:
 				return (
 					<div className="min-w-0 flex flex-col">
-						<ErrorDisplay path="line_items" />
 						<LineItemsSection
+							errors={errors}
 							inventoryItems={inventoryItems}
 							onLinkInventory={setLineItemInventoryItem}
 							lineItems={activeLineItems}
@@ -662,7 +665,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 						<div className="grid grid-cols-2 gap-2">
 							<div className="min-w-0">
 								<p className="mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-									Valid Until (Optional)
+									Valid Until
 								</p>
 								<DatePicker
 									portal
@@ -683,7 +686,7 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 
 							<div className="min-w-0">
 								<p className="mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-									Expires At (Optional)
+									Expires At
 								</p>
 								<DatePicker
 									portal
@@ -717,6 +720,8 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 		isDirty,
 		isLoading,
 		errors,
+		fid,
+		clearError,
 		quote,
 		geoData,
 		activeLineItems,
@@ -758,18 +763,17 @@ const EditQuote = ({ isModalOpen, setIsModalOpen, quote }: EditQuoteProps) => {
 			onClose={() => setIsModalOpen(false)}
 			canGoToStep={canGoToStep}
 			onStepClick={goToStep}
-			onNext={goNext}
+			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeUpdate}
+			onSubmit={guardSubmit(invokeUpdate)}
 			canSubmit={addressTax.canSubmit}
-			canGoNext={canGoNext}
 			submitLabel="Save Changes"
+			footerError={submitError}
 			isEditMode={true}
 		>
-			<>
-				<FormErrorBanner message={submitError} className="mb-2" />
+			<div ref={stepBodyRef} className="contents">
 				{stepContent}
-			</>
+			</div>
 		</FormWizardContainer>
 	);
 };

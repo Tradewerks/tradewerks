@@ -1,9 +1,22 @@
-import { useId, useState } from "react";
-import { AlertTriangle, ChevronDown } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+	AlertTriangle,
+	ChevronDown,
+	PackagePlus,
+	Truck,
+	Undo2,
+	Warehouse,
+	Wrench,
+} from "lucide-react";
 import CatalogItemPicker from "../../inventory/CatalogItemPicker";
-import { DISPOSITION_LABELS, type FieldPurchaseDisposition } from "../../../types/fieldPurchases";
-import TechSelect from "./TechSelect";
+import type { FieldPurchaseDisposition } from "../../../types/fieldPurchases";
+import Segmented from "./Segmented";
+import { FOLLOW_BUTTON } from "./followButton";
 import type { LineDraft } from "./lineDrafts";
+
+// The job first, as on the sheet's own answer: it is the ordinary one.
+const DISPOSITIONS: FieldPurchaseDisposition[] = ["non_stock", "receive"];
 
 /**
  * What becomes of the part, kept off the transcription path. A technician reading
@@ -22,6 +35,7 @@ export default function LineStockDisclosure({
 	onChange,
 	following,
 	onFollow,
+	seek,
 }: {
 	draft: LineDraft;
 	editable: boolean;
@@ -41,23 +55,37 @@ export default function LineStockDisclosure({
 	following?: boolean;
 	/** Puts a line set on its own back onto the sheet's answer. */
 	onFollow?: () => void;
+	/**
+	 * Opens this line and its item search, on the receipt's code or blank. A new `n`
+	 * opens it again.
+	 */
+	seek?: { mode: "code" | "blank"; n: number } | null;
 }) {
 	// An unrecorded line bills nobody and stocks nothing. Opening it is the only
 	// way a collapsed group can still ask the question.
 	const [open, setOpen] = useState(draft.disposition === "");
 	const panelId = useId();
+	const seekN = seek?.n ?? 0;
+	useEffect(() => {
+		if (seekN) setOpen(true);
+	}, [seekN]);
+	const { t } = useTranslation();
 
 	const summary =
 		draft.disposition === "receive"
 			? {
 					text: draft.disposition_vehicle_id
-						? `To ${myVehicle?.name ?? "your truck"}`
-						: "To Warehouse",
+						? t("stock.toTruck", {
+								name:
+									myVehicle?.name ??
+									t("stock.yourTruck"),
+							})
+						: t("stock.toWarehouse"),
 					warn: false,
 				}
 			: draft.disposition === "non_stock"
-				? { text: "Billed to job", warn: false }
-				: { text: "Not recorded", warn: true };
+				? { text: t("stock.billed"), warn: false }
+				: { text: t("stock.notRecorded"), warn: true };
 
 	// A follower is inherited, so it recedes; a line set on its own is an exception
 	// and is what a technician scanning the list needs to find.
@@ -87,7 +115,7 @@ export default function LineStockDisclosure({
 					className={`flex-shrink-0 text-text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`}
 				/>
 				<span className="flex-shrink-0 text-xs text-text-muted">
-					Stock &amp; billing
+					{t("stock.title")}
 				</span>
 				<span className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
 					{draft.item && (
@@ -107,12 +135,12 @@ export default function LineStockDisclosure({
 						{summary.text}
 						{following && (
 							<span className="font-normal text-text-faint">
-								· all items
+								{t("stock.allItems")}
 							</span>
 						)}
 						{pinned && !summary.warn && (
 							<span className="font-normal text-text-muted">
-								· this item
+								{t("stock.thisItem")}
 							</span>
 						)}
 					</span>
@@ -122,149 +150,113 @@ export default function LineStockDisclosure({
 			{open && (
 				<div
 					id={panelId}
-					className="grid gap-2 border-t border-border p-2.5 sm:grid-cols-2"
+					className="space-y-3 border-t border-border-subtle p-3"
 				>
-					<label className="min-w-0">
-						<span className="mb-1 block text-xs text-text-muted">
-							What happened to it
+					{/* Same control as the sheet's Stock & billing answer above the
+					    lines, which is what fills this in: a line is only ever moved
+					    off that answer, never asked from blank. */}
+					<div>
+						<span
+							id={`${panelId}-what`}
+							className="mb-1.5 block text-xs text-text-muted"
+						>
+							{t("stock.whatHappened")}
 						</span>
-						<TechSelect
+						<Segmented
+							labelledBy={`${panelId}-what`}
 							value={draft.disposition}
 							disabled={!editable}
-							onChange={(e) =>
+							options={DISPOSITIONS.map((k) => ({
+								value: k,
+								label: t(`stock.disposition.${k}`),
+								icon:
+									k === "receive"
+										? PackagePlus
+										: Wrench,
+							}))}
+							onPick={(disposition) =>
 								onChange({
-									disposition: e.target
-										.value as
-										| FieldPurchaseDisposition
-										| "",
-									...(e.target.value ===
-									"receive"
-										? {
-												disposition_vehicle_id:
-													draft.disposition_vehicle_id ||
-													(myVehicle?.id ??
-														""),
-											}
-										: {
-												disposition_vehicle_id:
-													"",
-											}),
+									disposition,
+									disposition_vehicle_id:
+										disposition ===
+										"receive"
+											? draft.disposition_vehicle_id ||
+												(myVehicle?.id ??
+													"")
+											: "",
 								})
 							}
-						>
-							<option value="">Not recorded</option>
-							{(
-								Object.keys(
-									DISPOSITION_LABELS
-								) as FieldPurchaseDisposition[]
-							).map((k) => (
-								<option key={k} value={k}>
-									{DISPOSITION_LABELS[k]}
-								</option>
-							))}
-						</TechSelect>
-					</label>
+						/>
 
-					{draft.disposition === "receive" && (
-						<div className="min-w-0">
-							<span
-								id={`${panelId}-dest`}
-								className="mb-1 block text-xs text-text-muted"
-							>
-								Goes onto
-							</span>
-							{/* Two answers, so both are on screen at once rather than
-							    behind a picker: one tap at a counter, gloved, instead of
-							    open-scroll-select. */}
-							<div
-								role="radiogroup"
-								aria-labelledby={`${panelId}-dest`}
-								className="flex overflow-hidden rounded-md border border-border"
-							>
-								{[
-									{
-										id: "",
-										label: "Warehouse",
-									},
-									...(myVehicle
-										? [
-												{
-													id: myVehicle.id,
-													label: myVehicle.name,
-												},
-											]
-										: []),
-								].map((opt, i) => {
-									const active =
-										draft.disposition_vehicle_id ===
-										opt.id;
-									return (
-										<button
-											key={
-												opt.id ||
-												"warehouse"
-											}
-											type="button"
-											role="radio"
-											aria-checked={
-												active
-											}
-											disabled={
-												!editable
-											}
-											onClick={() =>
-												onChange(
-													{
-														disposition_vehicle_id:
-															opt.id,
-													}
-												)
-											}
-											className={`min-h-11 min-w-0 flex-1 truncate px-2 text-sm font-medium transition-colors disabled:opacity-60 ${
-												i >
-												0
-													? "border-l border-border"
-													: ""
-											} ${
-												active
-													? "bg-primary text-on-primary"
-													: "bg-base text-text-secondary hover:bg-surface"
-											}`}
-										>
-											{opt.label}
-										</button>
-									);
-								})}
-							</div>
-							{/* Warehouse is always a legitimate answer, so nothing here
-							    blocks the line — a technician with no truck assigned just
-							    has one destination, and is told why rather than left
-							    wondering where their van went. */}
-							{!myVehicle && (
-								<span className="mt-1 block text-xs text-text-muted">
-									No truck assigned — ask
-									dispatch to sign you onto
-									one to stock it.
+						{/* A follow-up to "Added to stock", so it hangs off that answer
+						    rather than sitting beside it as a peer question. */}
+						{draft.disposition === "receive" && (
+							<div className="mt-3 border-l-2 border-primary-border pl-3">
+								<span
+									id={`${panelId}-dest`}
+									className="mb-1.5 block text-xs text-text-muted"
+								>
+									{t("stock.goesOnto")}
 								</span>
-							)}
-						</div>
-					)}
-
-					{pinned && editable && onFollow && (
-						<div className="sm:col-span-2">
+								<Segmented
+									labelledBy={`${panelId}-dest`}
+									value={
+										draft.disposition_vehicle_id
+									}
+									disabled={!editable}
+									options={[
+										{
+											value: "",
+											label: t(
+												"stock.warehouse"
+											),
+											icon: Warehouse,
+										},
+										...(myVehicle
+											? [
+													{
+														value: myVehicle.id,
+														label: myVehicle.name,
+														icon: Truck,
+													},
+												]
+											: []),
+									]}
+									onPick={(id) =>
+										onChange({
+											disposition_vehicle_id:
+												id,
+										})
+									}
+								/>
+								{/* Warehouse is always a legitimate answer, so nothing here
+								    blocks the line — a technician with no truck assigned just
+								    has one destination, and is told why rather than left
+								    wondering where their van went. */}
+								{!myVehicle && (
+									<p className="mt-1.5 text-xs text-text-muted">
+										{t("stock.noTruck")}
+									</p>
+								)}
+							</div>
+						)}
+						{/* Last, under the answers it would replace: full width so it is never
+						    squeezed beside the question on a narrow phone. */}
+						{pinned && editable && onFollow && (
 							<button
 								type="button"
 								onClick={onFollow}
-								className="inline-flex min-h-9 items-center text-xs font-medium text-primary underline-offset-2 hover:underline"
+								className={`${FOLLOW_BUTTON} mt-3 h-11 w-full text-sm`}
 							>
-								Match all items
+								<Undo2 aria-hidden size={16} />
+								{t("stock.matchAll")}
 							</button>
-						</div>
-					)}
+						)}
+					</div>
 
-					<div className="min-w-0 sm:col-span-2">
-						<span className="mb-1 block text-xs text-text-muted">
-							Catalog item (optional)
+					<div className="border-t border-border-subtle pt-3">
+						<span className="mb-1.5 block text-xs text-text-muted">
+							{t("stock.catalogItem")}
 						</span>
 						{/* Searched on the server. This was a native select holding every
 						    item in the catalog, once per line — no search, no SKU, no
@@ -274,13 +266,19 @@ export default function LineStockDisclosure({
 							scope="catalog"
 							value={draft.item}
 							disabled={!editable}
-							ariaLabel="Catalog item for this line"
-							placeholder="Search the catalog…"
-							onChange={(t) =>
+							ariaLabel={t("stock.catalogAria")}
+							initialQuery={
+								seek?.mode === "code"
+									? draft.product_code
+									: ""
+							}
+							openToken={seekN}
+							placeholder={t("stock.searchCatalog")}
+							onChange={(item) =>
 								onChange({
-									item: t,
+									item,
 									inventory_item_id:
-										t?.id ?? "",
+										item?.id ?? "",
 								})
 							}
 						/>

@@ -34,6 +34,8 @@ import {
 	getInventoryMovements,
 	getInventoryItemById,
 	approveProvisionalItem,
+	mergeProvisionalItem,
+	getReconcileTargets,
 } from "../inventoryController.js";
 import { db } from "../../db.js";
 import { logActivity, buildChanges } from "../../services/logger.js";
@@ -117,7 +119,7 @@ vi.mock("../../services/logger.js", () => ({
 }));
 
 vi.mock("../../services/emailService.js", () => ({
-	sendEmail: vi.fn().mockResolvedValue(undefined),
+	sendEmail: vi.fn().mockResolvedValue(true),
 }));
 
 // vi.mock factories are hoisted before imports. Use vi.hoisted so refs are
@@ -221,6 +223,8 @@ function setupTransaction() {
 		serial_unit: { count: vi.fn().mockResolvedValue(0) },
 		stock_batch: { count: vi.fn().mockResolvedValue(0) },
 		vehicle_stock_batch: { count: vi.fn().mockResolvedValue(0) },
+		supplier: { findFirst: vi.fn() },
+		supplier_item: { create: vi.fn() },
 	};
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	mockDb.$transaction.mockImplementation(async (fn: (tx: typeof mockTx) => unknown) =>
@@ -1672,6 +1676,36 @@ describe("inventoryController", () => {
 			expect(result.item?.quantity).toBe(10);
 		});
 
+		it("saves a supplier named at create as the preferred vendor, even at quantity 0", async () => {
+			const tx = setupTransaction();
+			tx.inventory_item.create.mockResolvedValue(makeItem({ id: "item-1", quantity: 0 }));
+			tx.supplier.findFirst.mockResolvedValue({ id: "sup-1", name: "Ferguson" });
+
+			const result = await createInventoryItem({
+				name: "Widget",
+				supplier_id: "11111111-1111-4111-8111-111111111111",
+			});
+
+			expect(result.err).toBe("");
+			expect(tx.supplier_item.create).toHaveBeenCalledWith({
+				data: expect.objectContaining({
+					supplier_id: "sup-1",
+					inventory_item_id: "item-1",
+					is_preferred: true,
+				}),
+			});
+			expect(mockRecordMovements).not.toHaveBeenCalled();
+		});
+
+		it("links no supplier when none is named", async () => {
+			const tx = setupTransaction();
+			tx.inventory_item.create.mockResolvedValue(makeItem({ id: "item-1", quantity: 0 }));
+
+			await createInventoryItem({ name: "Widget" });
+
+			expect(tx.supplier_item.create).not.toHaveBeenCalled();
+		});
+
 		it("defaults quantity to 0 and does not call recordMovements when no qty", async () => {
 			const tx = setupTransaction();
 			tx.inventory_item.create.mockResolvedValue(makeItem({ id: "item-1", quantity: 0 }));
@@ -2596,6 +2630,212 @@ describe("inventoryController", () => {
 					data: expect.objectContaining({ location: null }),
 				}),
 			);
+		});
+	});
+
+	// ---------------------------------------------------------------------------
+	// mergeProvisionalItem
+	// ---------------------------------------------------------------------------
+	describe("mergeProvisionalItem", () => {
+		function setupMergeTransaction(
+			opts: {
+				provAltIds?: string[];
+				targetAltIds?: string[];
+				provLinks?: Record<string, unknown>[];
+				targetLinks?: Record<string, unknown>[];
+			} = {},
+		) {
+			const ok = { count: 0 };
+			const tx = {
+				inventory_item: {
+					findFirst: vi
+						.fn()
+						.mockResolvedValueOnce({ id: "prov-1", alt_ids: opts.provAltIds ?? [] })
+						.mockResolvedValueOnce({ id: "target-1", alt_ids: opts.targetAltIds ?? [] }),
+					update: vi.fn().mockResolvedValue({}),
+					delete: vi.fn().mockResolvedValue({}),
+				},
+				vehicle_stock_item: { findMany: vi.fn().mockResolvedValue([]) },
+				stock_movement: { updateMany: vi.fn().mockResolvedValue(ok) },
+				job_visit_line_item: { updateMany: vi.fn().mockResolvedValue(ok) },
+				quote_line_item: { updateMany: vi.fn().mockResolvedValue(ok) },
+				job_line_item: { updateMany: vi.fn().mockResolvedValue(ok) },
+				recurring_plan_line_item: { updateMany: vi.fn().mockResolvedValue(ok) },
+				invoice_line_item: { updateMany: vi.fn().mockResolvedValue(ok) },
+				field_purchase_line: { updateMany: vi.fn().mockResolvedValue(ok) },
+				supplier_item: {
+					findMany: vi
+						.fn()
+						.mockResolvedValueOnce(opts.provLinks ?? [])
+						.mockResolvedValueOnce(opts.targetLinks ?? []),
+					update: vi.fn().mockResolvedValue({}),
+					// writeVendorSkuIfAbsent: insert-or-skip, then fill-if-empty.
+					createMany: vi.fn(async ({ data }: { data: { supplier_id: string }[] }) => ({
+						count: (opts.targetLinks ?? []).some((l) => l.supplier_id === data[0]!.supplier_id)
+							? 0
+							: 1,
+					})),
+					updateMany: vi.fn(async ({ where }: { where: { supplier_id: string } }) => ({
+						count: (opts.targetLinks ?? []).some(
+							(l) => l.supplier_id === where.supplier_id && !l.vendor_sku,
+						)
+							? 1
+							: 0,
+					})),
+				},
+			};
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			mockDb.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) => fn(tx));
+			return tx;
+		}
+
+		const TARGET = { target_inventory_item_id: "11111111-1111-4111-8111-111111111111" };
+
+		it("merge repoints field purchase lines", async () => {
+			const tx = setupMergeTransaction();
+			const res = await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(res).toEqual({});
+			expect(tx.field_purchase_line.updateMany).toHaveBeenCalledWith({
+				where: { inventory_item_id: "prov-1" },
+				data: { inventory_item_id: "target-1" },
+			});
+		});
+
+		it("merge moves supplier_item when survivor lacks supplier", async () => {
+			const tx = setupMergeTransaction({
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "AB 123", vendor_sku_key: "AB123", is_preferred: false },
+				],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.supplier_item.update).toHaveBeenCalledWith({
+				where: { id: "si-p" },
+				data: { inventory_item_id: "target-1" },
+			});
+			// moved before the cascade delete
+			expect(tx.supplier_item.update.mock.invocationCallOrder[0]).toBeLessThan(
+				tx.inventory_item.delete.mock.invocationCallOrder[0],
+			);
+		});
+
+		it("merge demotes a moved preferred row when the survivor already has one", async () => {
+			const tx = setupMergeTransaction({
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "X1", vendor_sku_key: "X1", is_preferred: true },
+				],
+				targetLinks: [
+					{ id: "si-t", supplier_id: "sup-2", vendor_sku: null, vendor_sku_key: null, is_preferred: true },
+				],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.supplier_item.update).toHaveBeenCalledWith({
+				where: { id: "si-p" },
+				data: { inventory_item_id: "target-1", is_preferred: false },
+			});
+		});
+
+		it("merge never overwrites survivor vendor_sku", async () => {
+			const tx = setupMergeTransaction({
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "PROV-9", vendor_sku_key: "PROV9", is_preferred: false },
+				],
+				targetLinks: [
+					{ id: "si-t", supplier_id: "sup-1", vendor_sku: "KEEP-1", vendor_sku_key: "KEEP1", is_preferred: false },
+				],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.supplier_item.update).not.toHaveBeenCalled();
+			// The fill is scoped to an empty vendor_sku, so KEEP-1 is never matched.
+			expect(tx.supplier_item.updateMany.mock.calls[0][0].where).toMatchObject({
+				supplier_id: "sup-1",
+				inventory_item_id: "target-1",
+				OR: [{ vendor_sku: null }, { vendor_sku: "" }],
+			});
+			expect(await tx.supplier_item.updateMany.mock.results[0]!.value).toEqual({ count: 0 });
+		});
+
+		it("merge fills an empty survivor vendor_sku", async () => {
+			const tx = setupMergeTransaction({
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "PROV-9", vendor_sku_key: "PROV9", is_preferred: false },
+				],
+				targetLinks: [
+					{ id: "si-t", supplier_id: "sup-1", vendor_sku: null, vendor_sku_key: null, is_preferred: false },
+				],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.supplier_item.updateMany).toHaveBeenCalledWith({
+				where: {
+					organization_id: "org-1",
+					supplier_id: "sup-1",
+					inventory_item_id: "target-1",
+					OR: [{ vendor_sku: null }, { vendor_sku: "" }],
+				},
+				data: { vendor_sku: "PROV-9", vendor_sku_key: "PROV9" },
+			});
+		});
+
+		it("merge unions alt_ids", async () => {
+			const tx = setupMergeTransaction({
+				provAltIds: ["A1"],
+				targetAltIds: ["B2", "C3"],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.inventory_item.update).toHaveBeenCalledWith({
+				where: { id: "target-1" },
+				data: { alt_ids: ["B2", "C3", "A1"] },
+			});
+		});
+
+		it("merge carries no codes when the provisional holds several distinct ones", async () => {
+			const tx = setupMergeTransaction({
+				provAltIds: ["A-1"],
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "PROV-9", vendor_sku_key: "PROV9", is_preferred: false },
+					{ id: "si-q", supplier_id: "sup-2", vendor_sku: "Q 7", vendor_sku_key: "Q7", is_preferred: false },
+				],
+				targetLinks: [
+					{ id: "si-t", supplier_id: "sup-2", vendor_sku: null, vendor_sku_key: null, is_preferred: false },
+				],
+			});
+			const res = await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(res).toEqual({});
+			// Lines still repoint; the price row still moves, stripped of its part number.
+			expect(tx.field_purchase_line.updateMany).toHaveBeenCalledWith({
+				where: { inventory_item_id: "prov-1" },
+				data: { inventory_item_id: "target-1" },
+			});
+			expect(tx.supplier_item.update).toHaveBeenCalledWith({
+				where: { id: "si-p" },
+				data: { inventory_item_id: "target-1", vendor_sku: null, vendor_sku_key: null },
+			});
+			expect(tx.supplier_item.createMany).not.toHaveBeenCalled();
+			expect(tx.supplier_item.updateMany).not.toHaveBeenCalled();
+			expect(tx.inventory_item.update).not.toHaveBeenCalled();
+		});
+
+		it("merge still carries a single code held in both alt_ids and a vendor_sku", async () => {
+			const tx = setupMergeTransaction({
+				provAltIds: ["prov 9"],
+				provLinks: [
+					{ id: "si-p", supplier_id: "sup-1", vendor_sku: "PROV-9", vendor_sku_key: "PROV9", is_preferred: false },
+				],
+			});
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.supplier_item.update).toHaveBeenCalledWith({
+				where: { id: "si-p" },
+				data: { inventory_item_id: "target-1" },
+			});
+			expect(tx.inventory_item.update).toHaveBeenCalledWith({
+				where: { id: "target-1" },
+				data: { alt_ids: ["prov 9"] },
+			});
+		});
+
+		it("merge leaves alt_ids alone when nothing is new", async () => {
+			const tx = setupMergeTransaction({ provAltIds: ["B2"], targetAltIds: ["B2"] });
+			await mergeProvisionalItem("prov-1", TARGET, "org-1");
+			expect(tx.inventory_item.update).not.toHaveBeenCalled();
 		});
 	});
 
@@ -4328,6 +4568,96 @@ describe("inventoryController", () => {
 			expect(mockGetItemReorderForecast).toHaveBeenCalledWith("org-1", "item-1", {
 				lookbackDays: 90,
 			});
+		});
+	});
+
+	describe("getReconcileTargets code search", () => {
+		const searchWhere = () =>
+			mockDb.inventory_item.findMany.mock.calls[0][0].where.OR as Record<string, unknown>[];
+
+		it("reconcile search matches barcode", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", { search: "012345678905" });
+			expect(searchWhere()).toContainEqual({
+				barcode: { in: ["012345678905", "0012345678905"] },
+			});
+		});
+
+		it("reconcile search matches vendor_sku", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", { search: " ab-12.3 " });
+			expect(searchWhere()).toContainEqual({
+				supplier_items: { some: { vendor_sku_key: "AB123" } },
+			});
+		});
+
+		it("skips the vendor_sku clause when the code normalizes to nothing", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", { search: "--" });
+			expect(JSON.stringify(searchWhere())).not.toContain("vendor_sku_key");
+		});
+	});
+
+	describe("getReconcileTargets similarity top-up", () => {
+		const row = (id: string, name: string, provisional = false) => ({
+			id,
+			name,
+			sku: `SKU-${id}`,
+			unit: "ea",
+			cost: null,
+			provisional,
+		});
+
+		it("excludeProvisional filters the contains query", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", { excludeProvisional: true });
+			expect(mockDb.inventory_item.findMany.mock.calls[0][0].where).toMatchObject({
+				provisional: false,
+			});
+		});
+
+		it("excludeProvisional filters the top-up load too", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", {
+				search: "FOIL TAPE 2IN X 60YD",
+				excludeProvisional: true,
+				excludeId: "x-1",
+			});
+			expect(mockDb.inventory_item.findMany).toHaveBeenCalledTimes(2);
+			expect(mockDb.inventory_item.findMany.mock.calls[1][0].where).toMatchObject({
+				provisional: false,
+				id: { not: "x-1" },
+			});
+		});
+
+		it("appends similar items after contains hits when the search misses", async () => {
+			mockDb.inventory_item.findMany
+				.mockResolvedValueOnce([])
+				.mockResolvedValueOnce([row("a", "Foil tape 2in"), row("b", "Gasket")]);
+			const res = await getReconcileTargets("org-1", {
+				search: "FOIL TAPE 2IN X 60YD",
+			});
+			expect(res.targets?.map((t) => t.id)).toEqual(["a"]);
+		});
+
+		it("keeps contains hits first and de-dupes the top-up", async () => {
+			mockDb.inventory_item.findMany
+				.mockResolvedValueOnce([row("z", "Foil tape")])
+				.mockResolvedValueOnce([row("z", "Foil tape"), row("a", "Foil tape 2in")]);
+			const res = await getReconcileTargets("org-1", { search: "foil tape" });
+			expect(res.targets?.map((t) => t.id)).toEqual(["z", "a"]);
+		});
+
+		it("skips the top-up when contains hits fill the limit", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([row("a", "Foil tape")]);
+			await getReconcileTargets("org-1", { search: "foil", limit: 1 });
+			expect(mockDb.inventory_item.findMany).toHaveBeenCalledTimes(1);
+		});
+
+		it("skips the top-up when similarTopUp is false", async () => {
+			mockDb.inventory_item.findMany.mockResolvedValue([]);
+			await getReconcileTargets("org-1", { search: "foil tape", similarTopUp: false });
+			expect(mockDb.inventory_item.findMany).toHaveBeenCalledTimes(1);
 		});
 	});
 });

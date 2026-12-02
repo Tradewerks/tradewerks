@@ -4,6 +4,7 @@ import { DayPicker } from "react-day-picker";
 import { Calendar, X, RotateCcw } from "lucide-react";
 import { format } from "date-fns";
 import "react-day-picker/dist/style.css";
+import { FIELD_INVALID } from "./forms/FormField";
 
 type DatePickerProps = {
 	value: Date | null;
@@ -17,6 +18,12 @@ type DatePickerProps = {
 	position?: "above" | "below" | "auto";
 	/** portal option for formwizard since it goes off the display */
 	portal?: boolean;
+	/** Days before this are not selectable. */
+	minDate?: Date;
+	/** Wiring for a FieldLabel: id on the trigger, red + aria-invalid when `error`. */
+	id?: string;
+	error?: boolean;
+	"aria-describedby"?: string;
 };
 
 export default function DatePicker({
@@ -30,6 +37,10 @@ export default function DatePicker({
 	align = "left",
 	position = "auto",
 	portal = false,
+	minDate,
+	id,
+	error = false,
+	"aria-describedby": ariaDescribedBy,
 }: DatePickerProps) {
 	const [open, setOpen] = useState(false);
 	const [ready, setReady] = useState(false);
@@ -220,11 +231,14 @@ export default function DatePicker({
 			<button
 				ref={buttonRef}
 				type="button"
+				id={id}
+				aria-invalid={error || undefined}
+				aria-describedby={ariaDescribedBy}
 				disabled={disabled}
 				onClick={() => setOpen((o) => !o)}
-				className="border border-border bg-base px-2.5 h-[34px] w-full rounded text-left
+				className={`border border-border bg-base px-2.5 h-[34px] w-full rounded text-left
 					flex items-center justify-between hover:border-border-strong focus:border-primary focus:outline-none
-					transition-colors disabled:opacity-60 disabled:cursor-not-allowed text-sm lg:text-base"
+					transition-colors disabled:opacity-60 disabled:cursor-not-allowed text-sm lg:text-base ${error ? FIELD_INVALID : ""}`}
 			>
 				<span className={!value ? "text-text-muted" : "text-text-primary"}>
 					{!value ? "Select date..." : format(value, "MMMM dd, yyyy")}
@@ -273,6 +287,7 @@ export default function DatePicker({
 									onChange(date ?? null);
 									setOpen(false);
 								}}
+								disabled={minDate ? { before: minDate } : undefined}
 								className="date-picker-dark"
 							/>
 						</div>

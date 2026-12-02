@@ -34,8 +34,9 @@ import {
 	type VisitDragPayload,
 } from "./scheduleBoardUtils";
 import type { UpdateJobVisitInput } from "../../../types/jobs";
+import { visitVersion } from "../../../lib/apiErrors";
 import type { Technician } from "../../../types/technicians";
-import type { OccurrenceWithPlan, VisitWithJob } from "./dashboardCalendarUtils";
+import { isPlanJob, type OccurrenceWithPlan, type VisitWithJob } from "./dashboardCalendarUtils";
 import type { RescheduleOccurrenceInput, VisitGenerationResult } from "../../../types/recurringPlans";
 import { useVehicleStockConflictsQuery } from "../../../hooks/useVehicleStock";
 import { getSharedDragOffset, setSharedDragOffset } from "./scheduleBoardDragState";
@@ -282,7 +283,7 @@ export default function ScheduleBoardDayColumn({
 				arrival_window_end: visit.arrival_window_end ?? null,
 				finish_constraint: visit.finish_constraint,
 				finish_time: visit.finish_time ?? null,
-				isRecurring: !!visit.job_obj?.recurring_plan,
+				isRecurring: isPlanJob(visit.job_obj),
 				entityName: visit.job_obj?.name ?? "Visit",
 			})
 		);
@@ -444,7 +445,10 @@ export default function ScheduleBoardDayColumn({
 		if (!pendingDrop) return;
 		onDropHandled?.();
 		try {
-			await updateVisit({ id: pendingDrop.id, data });
+			await updateVisit({
+				id: pendingDrop.id,
+				data: { ...data, expected_updated_at: visitVersion(pendingDrop.visitObj) },
+			});
 			onRescheduleConfirmed?.();
 		} catch {
 			// reverts via query invalidation
@@ -527,7 +531,10 @@ export default function ScheduleBoardDayColumn({
 	async function handleClickRescheduleVisitSave(data: UpdateJobVisitInput) {
 		if (!pendingClickReschedule?.visit) return;
 		try {
-			await updateVisit({ id: pendingClickReschedule.visit.id, data });
+			await updateVisit({
+				id: pendingClickReschedule.visit.id,
+				data: { ...data, expected_updated_at: visitVersion(pendingClickReschedule.visit) },
+			});
 		} catch {
 			// reverts via query invalidation
 		}

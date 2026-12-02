@@ -153,17 +153,24 @@ export const isPristineBlank = (row: AdjustmentDraft): boolean =>
  *  `requireAttribution` is true when the root invoice bills more than one job
  *  or visit, so every credit has to name the one it lands on (D4) — otherwise
  *  attributeAdjustmentLines 422s the whole submit. */
-export const draftRowError = (
+export const draftRowIssue = (
 	row: AdjustmentDraft,
 	requireAttribution = false
-): string | null => {
-	if (row.name.trim().length === 0) return "Add a description";
-	if (magnitude(row.quantity) === 0) return "Quantity can't be zero";
-	if (draftTotal(row) === 0) return "Amount can't be zero";
+): { field: DraftRowField; message: string } | null => {
+	if (row.name.trim().length === 0) return { field: "name", message: "Add a description" };
+	if (magnitude(row.quantity) === 0)
+		return { field: "quantity", message: "Quantity can't be zero" };
+	if (draftTotal(row) === 0) return { field: "unitPrice", message: "Amount can't be zero" };
 	if (requireAttribution && row.sourceJobId === null && row.sourceVisitId === null)
-		return "Pick which job or visit this credits";
+		return { field: "target", message: "Pick a job or visit" };
 	return null;
 };
+
+/** The control `draftRowIssue` blames, so the editor can mark that one input. */
+export type DraftRowField = "name" | "quantity" | "unitPrice" | "target";
+
+export const draftRowError = (row: AdjustmentDraft, requireAttribution = false): string | null =>
+	draftRowIssue(row, requireAttribution)?.message ?? null;
 
 /** The backend rejects a zero quantity, a zero line total and an empty line
  *  list; a zero net would write a document that changes nothing. */

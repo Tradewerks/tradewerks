@@ -77,6 +77,10 @@ const lineSchema = z.object({
 	unit_price: signedMoney,
 	line_total: signedMoney.optional(),
 	inventory_item_id: z.string().uuid().nullable().optional(),
+	// The server decides `match_source`; the client only sends the code and
+	// whether the technician rejected the auto-link.
+	product_code: z.string().trim().max(100).nullable().optional(),
+	declined_code_match: z.boolean().optional(),
 	disposition: z.enum(["receive", "non_stock"]).nullable().optional(),
 	disposition_vehicle_id: z.string().uuid().nullable().optional(),
 	// The job this line served. Sent only on a split receipt; with one job the

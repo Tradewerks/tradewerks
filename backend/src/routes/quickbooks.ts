@@ -2,7 +2,7 @@ import { requireModule } from "../lib/entitlements/requireModule.js";
 import { Router } from "express";
 import { z } from "zod";
 import { requirePermission } from "../lib/requirePermissions.js";
-import { createSuccessResponse, createErrorResponse, ErrorCodes } from "../types/responses.js";
+import { createSuccessResponse, createErrorResponse, ErrorCodes, sendResultErr } from "../types/responses.js";
 import {
 	getAuthUrl,
 	disconnectOrg,
@@ -13,7 +13,7 @@ import {
 } from "../services/quickbooksService.js";
 import { 
 	pushInvoice,
-	sendInvoiceEmail,
+	sendQbInvoiceEmail,
 } from "../services/qb/qbInvoices.js"
 import { qbFaultDetail } from "../services/qb/qbCreditMemos.js";
 import { findAllQBCustomers, pushClient } from "../services/qb/qbCustomers.js"
@@ -50,14 +50,17 @@ import {
 	unlinkQBEmployee,
 	pushEmployee,
 } from "../services/qb/qbEmployees.js";
+import { recipientEmailSchema } from "../lib/validate/shared.js";
 import { linkQBEmployeeSchema, linkQBItemSchema, linkQBVendorSchema, qbReportQuerySchema, qbReportTypeSchema } from "../lib/validate/quickbooks.js"
 import { db } from "../db.js";
-import { getScopedDb } from "../lib/context.js";
+import { getScopedDb, getUserContext } from "../lib/context.js";
+import { clearQbDivergence } from "../services/qb/qbDivergence.js";
 import { queryProfitAndLossQBReport, queryQBReport } from "../services/qb/qbReports.js";
 import type { ProfitAndLossQuery } from "../services/qb/qbReports.js";
 import { pushPurchase, queryQBPurchaseOrders, getQBPurchaseOrderAsPDF, pushFieldPurchase } from "../services/qb/qbPurchases.js";
 import { pushTimesheet } from "../services/qb/qbTimeActivity.js";
 import { listUnsynced, syncUnsynced } from "../services/qb/qbUnsynced.js";
+import { pushPaymentToQB } from "../services/qb/qbPayments.js";
 import { setQBPassthroughTaxCode } from "../controllers/taxSettingsController.js";
 import { sendTaxResult } from "./tax.js";
 import { log } from "../services/appLogger.js";
@@ -134,6 +137,23 @@ router.post("/invoices/:id/sync", requirePermission("edit_invoices"), async (req
 	const orgId = req.user!.organization_id!;
 	try {
 		const pushed = await pushInvoice(invoiceId, orgId);
+		if (pushed !== undefined) {
+			// Retry sync is the door a failed payment push points at, since a
+			// payment has no sync status of its own. Each payment links to the
+			// invoice in QuickBooks, so they go after it, one at a time; a
+			// failure lands in the catch and leaves the invoice failed.
+			const accountId = await getOrgRealmId(orgId);
+			const payments = await getScopedDb(orgId).invoice_payment.findMany({
+				where: {
+					invoice_id: invoiceId,
+					amount: { gt: 0 },
+					OR: [{ qb_payment_id: null }, { account_id: { not: accountId } }],
+				},
+				orderBy: { paid_at: "asc" },
+				select: { id: true },
+			});
+			for (const p of payments) await pushPaymentToQB(p.id, orgId);
+		}
 		res.json(createSuccessResponse({ synced: pushed !== undefined }));
 	} catch (err) {
 		// Scoped: the id comes from the URL, so it may belong to another org.
@@ -155,6 +175,40 @@ router.post("/invoices/:id/sync", requirePermission("edit_invoices"), async (req
 	}
 });
 
+const reconciledBodySchema = z.object({ diverged_at: z.string().datetime({ offset: true }) });
+
+// A person has made QuickBooks match (e.g. entered the refund there by hand).
+router.post("/invoices/:id/reconciled", requirePermission("edit_invoices"), async (req, res, next) => {
+	try {
+		const parsed = reconciledBodySchema.safeParse(req.body ?? {});
+		if (!parsed.success) {
+			return res
+				.status(400)
+				.json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, "diverged_at is required"));
+		}
+		const result = await clearQbDivergence(
+			req.params.id as string,
+			req.user!.organization_id as string,
+			getUserContext(req),
+			new Date(parsed.data.diverged_at),
+		);
+		if (result.err) return sendResultErr(res, result.err);
+		if (result.changed) {
+			return res
+				.status(409)
+				.json(
+					createErrorResponse(
+						ErrorCodes.QB_DIVERGENCE_CHANGED,
+						"QuickBooks problems on this invoice changed. Reload and check again.",
+					),
+				);
+		}
+		res.json(createSuccessResponse({ reconciled: true }));
+	} catch (err) {
+		next(err);
+	}
+});
+
 // Gated on send_invoices, not edit_invoices: mailing the invoice through
 // QuickBooks is the same business act as mailing it through Postmark, so it
 // cannot be the one door that skips the permission. This route carried no gate
@@ -163,14 +217,14 @@ router.post("/invoices/:id/email", requirePermission("send_invoices"), async (re
 	try {
 		const invoiceId = req.params.id as string;
 		const orgId = req.user!.organization_id as string;
-		const { sendTo } = req.body;
+		const parsed = recipientEmailSchema.safeParse(req.body?.sendTo);
 
-		if (!sendTo){
+		if (!parsed.success){
 			return res.status(400).json(
-				createErrorResponse(ErrorCodes.VALIDATION_ERROR, "sendTo email is required")
+				createErrorResponse(ErrorCodes.VALIDATION_ERROR, "sendTo must be a valid email address")
 			);
 		}
-		await sendInvoiceEmail(invoiceId, orgId, sendTo);
+		await sendQbInvoiceEmail(invoiceId, orgId, parsed.data);
 		res.json(createSuccessResponse({sent: true}));
 	} catch(err) {
 		next(err);
@@ -205,7 +259,20 @@ router.get("/customers", async (req, res, next) => {
 		if (!response) {
 			return res.status(500).json(createErrorResponse(ErrorCodes.SERVER_ERROR, "Could not get QB Customers"));
 		}
-		return res.json(createSuccessResponse(response));
+		if (req.query.exclude_existing !== "1" || !response.length) {
+			return res.json(createSuccessResponse(response));
+		}
+		// The import list hides QB customers that already exist here by name.
+		const names = response.map((c) => c.DisplayName).filter(Boolean);
+		const existing = await getScopedDb(orgId).client.findMany({
+			where: { name: { in: names, mode: "insensitive" } },
+			select: { name: true },
+		});
+		const taken = new Set(existing.map((c) => c.name.toLowerCase()));
+		const fresh = response.filter(
+			(c) => !taken.has(c.DisplayName?.toLowerCase()),
+		);
+		return res.json(createSuccessResponse(fresh));
 	} catch (e) {
 		next(e);
 	}

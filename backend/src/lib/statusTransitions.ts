@@ -1,3 +1,5 @@
+import type { LifecycleRefusalCode } from "../services/visitLifecycle/applyStatusChange.js";
+
 /**
  * Centralized status transition rules.
  *
@@ -39,6 +41,16 @@ const REQUEST_TRANSITIONS: Record<string, readonly string[]> = {
 	Cancelled:      [],
 };
 
+// Conversion writes the request status directly, outside REQUEST_TRANSITIONS.
+// Direct conversion is refused while a quote is out (Quoted) or rejected.
+// QuoteApproved stays convertible, so the quote path claims the request with
+// the same guarded write: whichever conversion lands first wins the request.
+export const REQUEST_DIRECT_CONVERTIBLE = ["New", "Reviewing", "QuoteApproved"] as const;
+
+// Statuses a new quote may move to Quoted. Quoted/QuoteApproved are already
+// further along and must not be walked back by a second quote.
+export const REQUEST_QUOTABLE_INTO = ["New", "Reviewing", "QuoteRejected"] as const;
+
 const INVOICE_TRANSITIONS: Record<string, readonly string[]> = {
 	// Two delivery doors, not two steps: Issued is "final, I deliver it
 	// myself", Sent is "final, the system emailed it". updateInvoice finalizes
@@ -56,8 +68,9 @@ const INVOICE_TRANSITIONS: Record<string, readonly string[]> = {
 	// is additive — Issue Adjustment writes a new document and restores this one.
 	Paid:         ["Disputed"],
 	// Restores to whatever the invoice was when the dispute opened. A
-	// PartiallyPaid or Paid original restores through Sent and is then
-	// recomputed by syncInvoicePaymentTotals, which bypasses this guard.
+	// PartiallyPaid or Paid original restores through its delivery status
+	// (invoiceDeliveryStatus: Issued, Sent or Viewed) and is then recomputed
+	// by syncInvoicePaymentTotals, which bypasses this guard.
 	// An Issued original restores directly. Nothing re-locks: finalization is
 	// keyed on leaving Draft (isInvoiceFinalizingTransition), and issued_at is
 	// write-once in updateInvoice.
@@ -84,7 +97,12 @@ export class InvalidTransitionError extends Error {
  */
 export class DocumentRuleError extends Error {
 	status = 422;
-	constructor(message: string) {
+	// Set only where a route should answer with a refusal status instead of a
+	// 400; a bare DocumentRuleError stays an input-validation message.
+	constructor(
+		message: string,
+		public code?: LifecycleRefusalCode,
+	) {
 		super(message);
 		this.name = "DocumentRuleError";
 	}
@@ -136,9 +154,35 @@ export function isInvoiceFinalizingTransition(
 	return from === "Draft" && (to === "Issued" || to === "Sent");
 }
 
+/**
+ * Statuses where POST /invoices/:id/send emails another copy and writes nothing:
+ * the invoice was already delivered, so there is no finalize, no QB push and no
+ * second dunning enrollment. Draft/Issued take the first-send path; Void refuses.
+ */
+export const RESENDABLE_INVOICE_STATUSES = [
+	"Sent",
+	"Viewed",
+	"PartiallyPaid",
+	"Paid",
+	"Disputed",
+] as const;
+
 /** Same rule for quotes: leaving Draft through either door locks the quote's tax basis. */
 export function isQuoteFinalizingTransition(from: string, to: string | undefined): boolean {
 	return from === "Draft" && (to === "Issued" || to === "Sent");
+}
+
+/**
+ * The delivery state an invoice's timestamps record. A paid invoice that
+ * loses every payment returns here rather than to a literal "Sent", so a
+ * hand-delivered invoice never claims the system emailed it.
+ */
+export function invoiceDeliveryStatus(invoice: {
+	sent_at: Date | null;
+	viewed_at: Date | null;
+}): "Issued" | "Sent" | "Viewed" {
+	if (!invoice.sent_at) return "Issued";
+	return invoice.viewed_at ? "Viewed" : "Sent";
 }
 
 export function assertValidInvoiceTransition(from: string, to: string): void {

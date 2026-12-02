@@ -6,6 +6,8 @@ import {
 	useUpdateInventoryTagMutation,
 	useDeleteInventoryTagMutation,
 } from "../../hooks/useInventory";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { errorMessage } from "../../util/util";
 
 interface TagManagerModalProps {
 	isOpen: boolean;
@@ -18,7 +20,8 @@ export default function TagManagerModal({ isOpen, onClose }: TagManagerModalProp
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [editLabel, setEditLabel] = useState("");
 	const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
-	const [createError, setCreateError] = useState("");
+	// Last failed create/rename/delete, shown in the footer so the list never shifts.
+	const [actionError, setActionError] = useState<string | null>(null);
 
 	const { data: tags = [] } = useInventoryTagsQuery();
 	const createMutation = useCreateInventoryTagMutation();
@@ -30,37 +33,40 @@ export default function TagManagerModal({ isOpen, onClose }: TagManagerModalProp
 	const handleCreate = async () => {
 		const label = newLabel.trim();
 		if (!label) return;
+		setActionError(null);
 		try {
 			await createMutation.mutateAsync(label);
 			setNewLabel("");
-			setCreateError("");
 		} catch (e: unknown) {
-			setCreateError(e instanceof Error ? e.message : "Failed to create tag");
+			setActionError(errorMessage(e, "Failed to create tag"));
 		}
 	};
 
 	const startEdit = (id: string, label: string) => {
 		setEditingId(id);
 		setEditLabel(label);
+		setActionError(null);
 	};
 
 	const handleUpdate = async (tagId: string) => {
 		const label = editLabel.trim();
 		if (!label) return;
+		setActionError(null);
 		try {
 			await updateMutation.mutateAsync({ tagId, label });
 			setEditingId(null);
-		} catch {
-			// error shown inline if needed
+		} catch (e: unknown) {
+			setActionError(errorMessage(e, "Failed to rename tag"));
 		}
 	};
 
 	const handleDelete = async (tagId: string) => {
+		setActionError(null);
 		try {
 			await deleteMutation.mutateAsync(tagId);
 			setDeleteConfirmId(null);
-		} catch {
-			// ignore
+		} catch (e: unknown) {
+			setActionError(errorMessage(e, "Failed to delete tag"));
 		}
 	};
 
@@ -88,7 +94,7 @@ export default function TagManagerModal({ isOpen, onClose }: TagManagerModalProp
 							value={newLabel}
 							onChange={(e) => {
 								setNewLabel(e.target.value);
-								setCreateError("");
+								setActionError(null);
 							}}
 							onKeyDown={(e) => e.key === "Enter" && handleCreate()}
 							className="flex-1 h-8 px-2.5 rounded bg-surface-inset border border-input text-sm text-primary placeholder:text-faint focus:outline-none focus:ring-1 focus:ring-primary-border"
@@ -102,9 +108,6 @@ export default function TagManagerModal({ isOpen, onClose }: TagManagerModalProp
 							Add
 						</button>
 					</div>
-					{createError && (
-						<p className="mt-1.5 text-xs text-error-text">{createError}</p>
-					)}
 				</div>
 
 				{/* Tag list */}
@@ -196,10 +199,11 @@ export default function TagManagerModal({ isOpen, onClose }: TagManagerModalProp
 				</div>
 
 				{/* Footer */}
-				<div className="px-5 py-3 border-t border-border flex justify-end">
+				<div className="px-5 py-3 border-t border-border flex items-center justify-between gap-3">
+					<FormFooterError message={actionError} />
 					<button
 						onClick={onClose}
-						className="px-3 py-1.5 rounded-md border border-border text-sm text-text-secondary hover:text-text-primary hover:bg-surface-raised transition-colors"
+						className="shrink-0 px-3 py-1.5 rounded-md border border-border text-sm text-text-secondary hover:text-text-primary hover:bg-surface-raised transition-colors"
 					>
 						Done
 					</button>

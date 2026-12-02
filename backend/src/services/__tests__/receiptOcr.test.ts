@@ -248,6 +248,19 @@ describe("fixture provider", () => {
 		}
 	});
 
+	it("fixture lines carry product codes", async () => {
+		const out = await getReceiptOcrProvider()!.extract(file);
+		expect(out.lines.map((l) => l.product_code)).toEqual(
+			expect.arrayContaining([
+				"FIX-VSKU-1",
+				"4006381330060",
+				"SKU-FIX-3",
+				"AMBIG-1",
+				"UNKNOWN-9",
+			]),
+		);
+	});
+
 	it("carries a discount line, so the signed path is demonstrable", async () => {
 		const out = await getReceiptOcrProvider()!.extract(file);
 		expect(out.lines.filter((l) => l.line_total < 0)).toHaveLength(1);

@@ -1,5 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type CSSProperties,
+    type Ref,
+} from "react";
 import { createPortal } from "react-dom";
+import { FIELD_INVALID } from "./FormField";
+import { INPUT, LABEL } from "./fieldStyles";
 
 export interface FilterableOption {
     id: string;
@@ -20,13 +31,21 @@ interface FilterableSelectProps {
     className?: string;
     ariaLabel?: string;
     maxLength?: number;
+    error?: boolean;
+    id?: string;
+    "aria-describedby"?: string;
+    onFocus?: () => void;
+    onBlur?: () => void;
+    ref?: Ref<FilterableSelectHandle>;
+}
+
+export interface FilterableSelectHandle {
+    /** Focuses the field and shows the suggestions, for a caller that sends the user here. */
+    open: () => void;
 }
 
 const PANEL_MAX_HEIGHT = 224;
 const VIEWPORT_MARGIN = 8;
-const INPUT =
-    "border border-border-input px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0 disabled:opacity-60";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
 
 /**
  * Free-text input with a portaled, filtered suggestion list — same interaction as
@@ -46,20 +65,40 @@ export default function FilterableSelect({
     className,
     ariaLabel,
     maxLength,
+    error = false,
+    id,
+    "aria-describedby": ariaDescribedBy,
+    onFocus,
+    onBlur,
+    ref,
 }: FilterableSelectProps) {
     const [open, setOpen] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const [panelStyle, setPanelStyle] = useState<CSSProperties | null>(null);
+    // A blur's delayed close must not land after a re-open: pressing a button that
+    // sends focus back here blurs the field first.
+    const blurTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    useEffect(() => () => clearTimeout(blurTimer.current), []);
 
-    // Portaled to <body>, not rendered inline — the modal this lives in clips overflow.
-    useLayoutEffect(() => {
-        if (!open) {
-            setPanelStyle(null);
-            return;
-        }
+    useImperativeHandle(ref, () => ({
+        open: () => {
+            clearTimeout(blurTimer.current);
+            inputRef.current?.focus();
+            setOpen(true);
+        },
+    }));
+
+    const positionPanel = useCallback(() => {
         const rect = inputRef.current?.getBoundingClientRect();
         if (!rect) return;
+        // Dismissed only once the field has left the view. Closing on any scroll
+        // also closed a list opened together with a scrollIntoView, whose scroll
+        // event lands after the open.
+        if (rect.bottom < 0 || rect.top > window.innerHeight) {
+            setOpen(false);
+            return;
+        }
         const spaceBelow = window.innerHeight - rect.bottom;
         const flipUp = spaceBelow < PANEL_MAX_HEIGHT + VIEWPORT_MARGIN && rect.top > spaceBelow;
         setPanelStyle(
@@ -67,14 +106,23 @@ export default function FilterableSelect({
                 ? { position: "fixed", left: rect.left, width: rect.width, bottom: window.innerHeight - rect.top + 4 }
                 : { position: "fixed", left: rect.left, width: rect.width, top: rect.bottom + 4 },
         );
-    }, [open]);
+    }, []);
+
+    // Portaled to <body>, not rendered inline — the modal this lives in clips overflow.
+    useLayoutEffect(() => {
+        if (!open) {
+            setPanelStyle(null);
+            return;
+        }
+        positionPanel();
+    }, [open, positionPanel]);
 
     useEffect(() => {
         if (!open) return;
         const onScroll = (e: Event) => {
             const target = e.target;
             if (target instanceof Node && panelRef.current?.contains(target)) return;
-            setOpen(false);
+            positionPanel();
         };
         const close = () => setOpen(false);
         window.addEventListener("scroll", onScroll, true);
@@ -83,7 +131,7 @@ export default function FilterableSelect({
             window.removeEventListener("scroll", onScroll, true);
             window.removeEventListener("resize", close);
         };
-    }, [open]);
+    }, [open, positionPanel]);
 
     const q = value.trim().toLowerCase();
     const suggestions = preFiltered || !q ? options : options.filter((o) => o.label.toLowerCase().includes(q));
@@ -100,9 +148,19 @@ export default function FilterableSelect({
                 maxLength={maxLength}
                 aria-label={ariaLabel ?? label}
                 onChange={(e) => onChange(e.target.value)}
-                onFocus={() => setOpen(true)}
-                onBlur={() => setTimeout(() => setOpen(false), 120)}
-                className={INPUT}
+                onFocus={() => {
+                    clearTimeout(blurTimer.current);
+                    setOpen(true);
+                    onFocus?.();
+                }}
+                onBlur={() => {
+                    blurTimer.current = setTimeout(() => setOpen(false), 120);
+                    onBlur?.();
+                }}
+                aria-invalid={error || undefined}
+                aria-describedby={ariaDescribedBy}
+                id={id}
+                className={`${INPUT} ${error ? FIELD_INVALID : ""}`}
             />
             {open &&
                 panelStyle &&

@@ -7,6 +7,15 @@ import { updateRecurringPlanLineItems } from "../recurringPlansController.js";
 import { templateDispositionFields } from "../../lib/inventory.js";
 import { getScopedDb } from "../../lib/context.js";
 
+vi.mock("../../services/customerComms/visitEvents.js", () => ({
+	notifyVisitScheduled: vi.fn(async () => undefined),
+	notifyVisitRescheduled: vi.fn(async () => undefined),
+	notifyVisitCancelled: vi.fn(async () => undefined),
+	retimeVisitReminders: vi.fn(async () => undefined),
+	notifyJobCompleted: vi.fn(async () => undefined),
+	notifyVisitCompleted: vi.fn(async () => undefined),
+	notifyTechOnTheWay: vi.fn(async () => undefined),
+}));
 vi.mock("../../db.js", () => ({
 	db: {},
 	generateJobNumber: vi.fn().mockResolvedValue("J-0001"),
@@ -42,8 +51,10 @@ function makeSdb({
 		create: vi.fn().mockResolvedValue({}),
 		update: vi.fn().mockResolvedValue({}),
 		delete: vi.fn().mockResolvedValue({}),
+		findMany: vi.fn().mockResolvedValue(existing),
 	};
 	const tx = {
+		$queryRaw: vi.fn().mockResolvedValue([]),
 		inventory_item: {
 			findMany: vi.fn(({ where }: { where: { id: { in: string[] } } }) =>
 				Promise.resolve(
@@ -60,6 +71,7 @@ function makeSdb({
 		},
 		recurring_plan_line_item: lineItem,
 		recurring_plan: { findUnique: vi.fn().mockResolvedValue({ ...PLAN, line_items: [] }) },
+		log: { create: vi.fn().mockResolvedValue({ id: "log-1", event_type: "recurring_plan.template_updated" }) },
 	};
 	const sdb = {
 		recurring_plan: {

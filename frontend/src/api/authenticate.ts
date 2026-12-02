@@ -112,16 +112,14 @@ export const checkResetTokenCall = async (token: string, role: string | null): P
     return response.data.data?.status ?? "invalid";
 }
 
-export const resetPasswordCall = async (token: string, newPassword: string, role: string): Promise<AuthResponse> => {
-    const response = await api.post<ApiResponse<AuthResponse>>('/reset-password', { token, newPassword, role });
+export const resetPasswordCall = async (token: string, newPassword: string, role: string): Promise<string | undefined> => {
+    const response = await api.post<ApiResponse<{email: string}>>('/reset-password', { token, newPassword, role });
 
     if (response.data.error) {
         throw new Error(response.data.error?.message || "Password reset failed");
     }
-    const tokenToStore = response.data.data!.token;
-    localStorage.setItem("accessToken", tokenToStore);
-    api.defaults.headers.common["Authorization"] = `Bearer ${tokenToStore}`;
-    return response.data.data!;
+    
+    return response.data.data?.email;
 }
 
 export const refreshTokenCall = async (): Promise<string> => {

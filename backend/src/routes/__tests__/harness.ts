@@ -120,6 +120,7 @@ export interface CallOptions {
 	query?: Record<string, unknown>;
 	body?: unknown;
 	headers?: Record<string, string>;
+	ip?: string;
 }
 
 export interface CallResult {
@@ -139,6 +140,7 @@ export function makeReq(opts: CallOptions = {}): Request {
 		query: opts.query ?? {},
 		body: opts.body ?? {},
 		headers: opts.headers ?? {},
+		ip: opts.ip,
 		method: "GET",
 		path: "/",
 	} as unknown as Request;
@@ -155,6 +157,8 @@ export function makeRes() {
 		return res as Response;
 	});
 	res.json = vi.fn().mockReturnValue(res as Response);
+	res.send = vi.fn().mockReturnValue(res as Response);
+	res.setHeader = vi.fn().mockReturnValue(res as Response);
 	return res as Response & { status: Mock; json: Mock; statusCode: number };
 }
 

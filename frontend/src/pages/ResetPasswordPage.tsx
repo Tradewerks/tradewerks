@@ -2,12 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { checkResetTokenCall, resetPasswordCall } from "../api/authenticate";
-import { useAuthStore } from "../auth/authStore";
 import { passwordProblem } from "../lib/passwordRules";
 import { Circle, CircleCheck, Clock } from "lucide-react";
 
 export default function ResetPasswordPage() {
-	const { login } = useAuthStore();
 	const [searchParams] = useSearchParams();
 	const token = searchParams.get("token");
 	const role = searchParams.get("role");
@@ -39,12 +37,8 @@ export default function ResetPasswordPage() {
 
 		setStatus("loading");
 		try {
-			const result = await resetPasswordCall(token, newPassword, role);
-			const parts = result.token.split(".");
-			const payload = JSON.parse(atob(parts[1]));
-			const orgTimezone = payload.organization_timezone ?? "America/Chicago";
-			login(payload.role, payload.email, payload.uid, payload.organization_id ?? null, orgTimezone, payload.permissions ?? []);
-			navigate(payload.role === "technician" ? "/technician" : "/dispatch");
+			const email = await resetPasswordCall(token, newPassword, role);
+			navigate(email ? `/login?email=${encodeURIComponent(email)}` : "/login", { replace: true });
 		} catch (err) {
 			const message = axios.isAxiosError(err) ? err.response?.data?.error?.message : undefined;
 			if (message === "Invalid or expired token") {

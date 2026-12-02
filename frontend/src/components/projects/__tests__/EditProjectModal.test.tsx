@@ -8,7 +8,9 @@ const CLIENT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DISPATCHER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 vi.mock("../../../hooks/useClients", () => ({
-	useAllClientsQuery: () => ({ data: [{ id: CLIENT_ID, name: "Acme HVAC" }] }),
+	useClientByIdQuery: () => ({ data: { id: CLIENT_ID, name: "Acme HVAC" } }),
+	useClientSearchQuery: () => ({ data: { rows: [{ id: CLIENT_ID, name: "Acme HVAC" }] } }),
+	useFetchClient: () => vi.fn(),
 }));
 
 vi.mock("../../../hooks/useDispatchers", () => ({
@@ -102,9 +104,10 @@ describe("EditProjectModal — client-side validation", () => {
 		fireEvent.change(end, { target: { value: "2026-09-01" } });
 		await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-		expect(
-			await screen.findByText("Target end date cannot be before the start date"),
-		).toBeInTheDocument();
+		expect(await screen.findByText("Can't be before start date")).toBeInTheDocument();
+		// Shown on the label row and tied to the input, not inserted below it.
+		expect(end).toHaveAttribute("aria-invalid", "true");
+		expect(end).toHaveAccessibleDescription("Can't be before start date");
 		expect(mockUpdateProject).not.toHaveBeenCalled();
 	});
 
@@ -117,7 +120,7 @@ describe("EditProjectModal — client-side validation", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
 		await waitFor(() => expect(mockUpdateProject).toHaveBeenCalledTimes(1));
-		expect(screen.queryByText("Target end date cannot be before the start date")).not.toBeInTheDocument();
+		expect(screen.queryByText("Can't be before start date")).not.toBeInTheDocument();
 	});
 
 	it("surfaces the server error returned by updateProject", async () => {
@@ -126,6 +129,6 @@ describe("EditProjectModal — client-side validation", () => {
 
 		await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-		expect(await screen.findByText("Client not found")).toBeInTheDocument();
+		expect(await screen.findByRole("alert")).toHaveTextContent("Client not found");
 	});
 });

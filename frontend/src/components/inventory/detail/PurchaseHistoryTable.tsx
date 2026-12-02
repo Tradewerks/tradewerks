@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { formatCurrency, formatDate } from "../../../util/util";
 import { unitLabel } from "../../../lib/units";
 import { supplierKey } from "../../../lib/suppliers";
@@ -116,10 +117,35 @@ export default function PurchaseHistoryTable({
 									</td>
 									<td
 										className={`text-left py-1 px-2 ${
-											r.supplierName ? "text-text-primary" : "text-text-tertiary italic"
+											// A field receipt's name without an id is its vendor_name, not a
+											// supplier entity: shown, but quieter than a recorded one. A
+											// legacy lot's free-text supplier name keeps primary styling.
+											r.supplierName &&
+											!(r.source === "field_purchase" && !r.supplierId)
+												? "text-text-primary"
+												: "text-text-tertiary italic"
 										}`}
 									>
 										{r.supplierName ?? "Unrecorded"}
+										{r.source === "field_purchase" && (
+											<span className="ml-1.5 inline-flex flex-wrap items-center gap-1 not-italic">
+												<span className="rounded border border-primary-border bg-primary-bg px-1.5 py-px text-[11px] font-medium text-text-secondary">
+													Field
+												</span>
+												{r.technicianName && (
+													<span className="text-text-secondary">{r.technicianName}</span>
+												)}
+												{r.fieldPurchaseId && (
+													<Link
+														to={`/dispatch/purchases?tab=field_purchases&purchase=${r.fieldPurchaseId}`}
+														aria-label={`View field purchase${r.technicianName ? ` by ${r.technicianName}` : ""}`}
+														className="font-medium text-primary hover:underline"
+													>
+														View
+													</Link>
+												)}
+											</span>
+										)}
 									</td>
 									<td className="text-left py-1 pl-2 text-text-tertiary">
 										{r.batchNumber ?? "—"}

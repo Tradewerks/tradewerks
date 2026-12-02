@@ -179,6 +179,7 @@ describe("provisionalItems", () => {
 			return {
 				inventory_item: {
 					findFirst: vi.fn(),
+					update: vi.fn(),
 					delete: vi.fn(),
 				},
 				vehicle_stock_item: {
@@ -202,12 +203,20 @@ describe("provisionalItems", () => {
 				stock_movement: {
 					updateMany: vi.fn(),
 				},
-				// All five tables that can hold a link to an inventory item.
+				// All six tables that can hold a link to an inventory item.
 				job_visit_line_item: { updateMany: vi.fn() },
 				quote_line_item: { updateMany: vi.fn() },
 				job_line_item: { updateMany: vi.fn() },
 				recurring_plan_line_item: { updateMany: vi.fn() },
 				invoice_line_item: { updateMany: vi.fn() },
+				field_purchase_line: { updateMany: vi.fn() },
+				// The placeholder's price rows move with it; none in these fixtures.
+				supplier_item: {
+					findMany: vi.fn().mockResolvedValue([]),
+					update: vi.fn(),
+					createMany: vi.fn(),
+					updateMany: vi.fn(),
+				},
 			};
 		}
 
@@ -217,6 +226,7 @@ describe("provisionalItems", () => {
 			"job_line_item",
 			"recurring_plan_line_item",
 			"invoice_line_item",
+			"field_purchase_line",
 		] as const;
 
 		const PROV_ID = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
@@ -229,8 +239,8 @@ describe("provisionalItems", () => {
 			// $transaction executes the callback synchronously with the tx mock
 			mockDb.$transaction.mockImplementation((cb: (tx: unknown) => Promise<unknown>) => cb(tx));
 
-			const provItem = { id: PROV_ID, provisional: true };
-			const targetItem = { id: TARGET_ID, provisional: false };
+			const provItem = { id: PROV_ID, provisional: true, alt_ids: [] };
+			const targetItem = { id: TARGET_ID, provisional: false, alt_ids: [] };
 			const provStock = { id: "ps-1", vehicle_id: "v-1", qty_on_hand: 3, inventory_item_id: PROV_ID };
 
 			// findFirst: first call → prov, second call → target
@@ -268,13 +278,13 @@ describe("provisionalItems", () => {
 
 		// A forgotten table does not throw: the FK is ON DELETE SET NULL, so those
 		// lines quietly lose their link and reappear in the unmapped backlog.
-		it("repoints ALL five line-item tables before deleting the provisional item", async () => {
+		it("repoints ALL six line-item tables before deleting the provisional item", async () => {
 			const tx = makeTx();
 			mockDb.$transaction.mockImplementation((cb: (tx: unknown) => Promise<unknown>) => cb(tx));
 
 			tx.inventory_item.findFirst
-				.mockResolvedValueOnce({ id: PROV_ID, provisional: true })
-				.mockResolvedValueOnce({ id: TARGET_ID, provisional: false });
+				.mockResolvedValueOnce({ id: PROV_ID, provisional: true, alt_ids: [] })
+				.mockResolvedValueOnce({ id: TARGET_ID, provisional: false, alt_ids: [] });
 			tx.vehicle_stock_item.findMany.mockResolvedValue([]);
 			tx.stock_movement.updateMany.mockResolvedValue({ count: 0 });
 
@@ -311,8 +321,8 @@ describe("provisionalItems", () => {
 			const tx = makeTx();
 			mockDb.$transaction.mockImplementation((cb: (tx: unknown) => Promise<unknown>) => cb(tx));
 
-			const provItem = { id: PROV_ID, provisional: true };
-			const targetItem = { id: TARGET_ID, provisional: false };
+			const provItem = { id: PROV_ID, provisional: true, alt_ids: [] };
+			const targetItem = { id: TARGET_ID, provisional: false, alt_ids: [] };
 			const provStock = { id: "ps-1", vehicle_id: "v-1", qty_on_hand: 5, inventory_item_id: PROV_ID };
 			const existingStock = { id: "ts-1", vehicle_id: "v-1", qty_on_hand: 10, inventory_item_id: TARGET_ID };
 
@@ -379,7 +389,7 @@ describe("provisionalItems", () => {
 			const tx = makeTx();
 			mockDb.$transaction.mockImplementation((cb: (tx: unknown) => Promise<unknown>) => cb(tx));
 
-			const provItem = { id: PROV_ID, provisional: true };
+			const provItem = { id: PROV_ID, provisional: true, alt_ids: [] };
 			tx.inventory_item.findFirst
 				.mockResolvedValueOnce(provItem) // prov found
 				.mockResolvedValueOnce(null);    // target not found
@@ -393,20 +403,51 @@ describe("provisionalItems", () => {
 	// rejectProvisionalItem
 	// -------------------------------------------------------------------------
 	describe("rejectProvisionalItem", () => {
+		const LINE_TABLES = [
+			"quote_line_item",
+			"job_line_item",
+			"recurring_plan_line_item",
+			"invoice_line_item",
+			"job_visit_line_item",
+		] as const;
+		let tx: Record<string, { updateMany: ReturnType<typeof vi.fn> }>;
+
+		beforeEach(() => {
+			tx = {
+				inventory_item: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+				...Object.fromEntries(
+					LINE_TABLES.map((t) => [t, { updateMany: vi.fn().mockResolvedValue({ count: 2 }) }]),
+				),
+			};
+			mockDb.$transaction.mockImplementation((cb: (tx: unknown) => Promise<unknown>) => cb(tx));
+		});
+
 		it("happy path: marks item inactive and not provisional", async () => {
-			mockDb.inventory_item.updateMany.mockResolvedValue({ count: 1 });
 			const result = await rejectProvisionalItem("prov-1", "org-1", { dispatcherId: "d-1" });
 			expect(result.err).toBeUndefined();
-			expect(mockDb.inventory_item.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+			expect(tx.inventory_item.updateMany).toHaveBeenCalledWith(expect.objectContaining({
 				where: { id: "prov-1", organization_id: "org-1", provisional: true },
 				data: expect.objectContaining({ provisional: false, is_active: false }),
 			}));
 		});
 
-		it("returns error when provisional item not found", async () => {
-			mockDb.inventory_item.updateMany.mockResolvedValue({ count: 0 });
+		it("unlinks every billed line so it returns to Unmapped names", async () => {
+			await rejectProvisionalItem("prov-1", "org-1", {});
+			for (const t of LINE_TABLES) {
+				expect(tx[t].updateMany).toHaveBeenCalledWith({
+					where: { inventory_item_id: "prov-1" },
+					data: t === "job_visit_line_item"
+						? { inventory_item_id: null, fulfillment_status: null }
+						: { inventory_item_id: null },
+				});
+			}
+		});
+
+		it("returns error when provisional item not found, touching no lines", async () => {
+			tx.inventory_item.updateMany.mockResolvedValue({ count: 0 });
 			const result = await rejectProvisionalItem("missing", "org-1", {});
 			expect(result.err).toBe("Provisional item not found");
+			for (const t of LINE_TABLES) expect(tx[t].updateMany).not.toHaveBeenCalled();
 		});
 	});
 });

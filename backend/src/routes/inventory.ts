@@ -33,6 +33,8 @@ import {
     getTrackingEligibility,
     scanInventoryByCode,
     resolveInventoryCode,
+    checkInventoryDuplicates,
+    getInventoryFieldValues,
     ensureItemCode,
     updateBatch,
     deleteBatch,
@@ -66,8 +68,8 @@ import {
 } from '../controllers/inventoryTagController.js';
 import { uploadFile, signImageUrl, signImageUrls, toRawUrl } from "../services/wasabiService.js";
 import { imageUpload, spreadsheetUpload } from "../lib/upload.js";
-import { requirePermission, requireAnyPermission } from '../lib/requirePermissions.js';
-import { scanQuerySchema, forecastQuerySchema } from '../lib/validate/inventory.js';
+import { requirePermission, requireAnyPermission, denyTechnicians } from '../lib/requirePermissions.js';
+import { scanQuerySchema, forecastQuerySchema, duplicateCheckQuerySchema, fieldValuesQuerySchema } from '../lib/validate/inventory.js';
 
 
 
@@ -173,6 +175,42 @@ router.get("/scan", requireAnyPermission("view_inventory", "manage_inventory"), 
                 .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, result.err));
         }
         res.json(createSuccessResponse(await signItem(result.item!)));
+    } catch (err) {
+        next(err);
+    }
+});
+
+// ── Duplicate check for the create/edit form ───────────────────────────────────
+// NOTE: literal path, registered BEFORE any /:id routes.
+
+router.get("/duplicate-check", requirePermission("manage_inventory"), async (req, res, next) => {
+    try {
+        const orgId = req.user!.organization_id as string;
+        const parsed = duplicateCheckQuerySchema.safeParse(req.query);
+        if (!parsed.success) {
+            return res
+                .status(400)
+                .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, parsed.error.issues[0]?.message ?? "Invalid query"));
+        }
+        res.json(createSuccessResponse(await checkInventoryDuplicates(orgId, parsed.data)));
+    } catch (err) {
+        next(err);
+    }
+});
+
+// ── Distinct category / location values ────────────────────────────────────────
+// NOTE: literal path, registered BEFORE any /:id routes.
+
+router.get("/field-values", requireAnyPermission("view_inventory", "manage_inventory"), async (req, res, next) => {
+    try {
+        const orgId = req.user!.organization_id as string;
+        const parsed = fieldValuesQuerySchema.safeParse(req.query);
+        if (!parsed.success) {
+            return res
+                .status(400)
+                .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, parsed.error.issues[0]?.message ?? "Invalid query"));
+        }
+        res.json(createSuccessResponse(await getInventoryFieldValues(orgId, parsed.data.field)));
     } catch (err) {
         next(err);
     }
@@ -493,6 +531,7 @@ router.get(
 			const limit = Number(req.query.limit);
 			const result = await getReconcileTargets(orgId, {
 				search: typeof req.query.q === "string" ? req.query.q : undefined,
+				similarTopUp: false,
 				...(Number.isFinite(limit) ? { limit } : {}),
 			});
 			if (result.err) return sendControllerErr(res, result);
@@ -511,6 +550,7 @@ router.get("/reconcile/targets", requirePermission("manage_inventory"), async (r
 		const result = await getReconcileTargets(orgId, {
 			search: typeof req.query.q === "string" ? req.query.q : undefined,
 			excludeId: typeof req.query.exclude_id === "string" ? req.query.exclude_id : undefined,
+			excludeProvisional: req.query.exclude_provisional === "true",
 			...(Number.isFinite(limit) ? { limit } : {}),
 		});
 		if (result.err) return sendControllerErr(res, result);
@@ -786,7 +826,7 @@ router.post(
 
 // ── Low-stock export ──────────────────────────────────────────────────────────
 
-router.get("/export/low-stock", requirePermission("view_inventory"), async (req, res, next) => {
+router.get("/export/low-stock", requirePermission("view_inventory"), denyTechnicians, async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
         const buffer = await exportLowStockToXlsx(orgId);
@@ -1057,7 +1097,7 @@ router.get("/:id/forecast", requireAnyPermission("view_inventory", "manage_inven
     }
 });
 
-router.get("/:id/value-history", requireAnyPermission("view_inventory", "manage_inventory"), async (req, res, next) => {
+router.get("/:id/value-history", requireAnyPermission("view_inventory", "manage_inventory"), denyTechnicians, async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
         const id = req.params.id as string;
@@ -1072,7 +1112,7 @@ router.get("/:id/value-history", requireAnyPermission("view_inventory", "manage_
     }
 });
 
-router.get("/:id/price-history", requireAnyPermission("view_inventory", "manage_inventory"), async (req, res, next) => {
+router.get("/:id/price-history", requireAnyPermission("view_inventory", "manage_inventory"), denyTechnicians, async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
         const id = req.params.id as string;

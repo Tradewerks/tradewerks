@@ -16,9 +16,9 @@ export interface BatchCaptureFieldsProps {
 	onChange: (value: BatchCaptureValue) => void;
 }
 
-export const INPUT =
-	"border border-border-input px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0 disabled:opacity-60";
-export const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+import { INPUT, LABEL } from "../../ui/forms/fieldStyles";
+
+export { INPUT, LABEL };
 
 export default function BatchCaptureFields({ itemId, value, onChange }: BatchCaptureFieldsProps) {
 	const { data } = useBatchesQuery(itemId);

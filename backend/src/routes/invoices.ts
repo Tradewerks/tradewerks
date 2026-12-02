@@ -6,6 +6,7 @@ import {
     createSuccessResponse,
     createErrorResponse,
 } from "../types/responses.js";
+import { markLegacyList, parseListQuery, sendList, sendListError } from '../lib/listQuery.js';
 import { getUserContext, getScopedDb } from '../lib/context.js';
 import { hasPermission, requirePermission, requirePermissionForBody } from '../lib/requirePermissions.js';
 import { acknowledgeTaxReviewRoute } from './tax.js';
@@ -14,16 +15,19 @@ import * as invoicesController from '../controllers/invoicesController.js';
 import { createInvoiceRecord } from '../services/invoiceService.js';
 import { generateInvoicePdf } from '../lib/pdf/pdfService.js';
 import { sendInvoiceEmail } from '../services/emailService.js';
+import { recordDocumentSend } from '../services/documentSendTracking.js';
 import { isSendFailure } from '../services/emailErrors.js';
 import { onInvoiceSent } from '../services/followupTriggers.js';
 import { buildVisitInvoicePayload, buildRecurringPlanInvoicePayload } from '../services/invoiceGenerator.js';
+import { recipientEmailSchema } from '../lib/validate/shared.js';
 import { overlapCheckSchema, generateInvoiceSchema, createRefundSchema } from '../lib/validate/invoices.js';
-import { advanceNextInvoiceAt, calculateNextInvoiceAt, type ScheduleFrequency } from '../lib/invoiceSchedule.js';
+import { advanceNextInvoiceAt, calculateNextInvoiceAt, notBeforeAfterBilled, scheduleAnchor } from '../lib/invoiceSchedule.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import {
     assertValidInvoiceTransition,
     InvalidTransitionError,
     isInvoiceFinalizingTransition,
+    RESENDABLE_INVOICE_STATUSES,
 } from '../lib/statusTransitions.js';
 import { getEntityHistory, parseHistoryLimit, INVALID_HISTORY_LIMIT } from '../controllers/logsController.js';
 import {
@@ -45,8 +49,32 @@ const taxRefusalResponse = (refusal: TaxRefusal) =>
 router.get("/", requirePermission("view_invoices"), async (req, res, next) => {
     try {
         const orgId = req.user!.organization_id as string;
-        const invoices = await invoicesController.getAllInvoices(orgId);
-        res.json(createSuccessResponse(invoices, { count: invoices.length }));
+        let parsed, extras;
+        try {
+            parsed = parseListQuery(req.query, invoicesController.INVOICE_LIST_SPEC);
+            // Legacy calls are not validated, so stray params must not reach the extras.
+            extras = parsed.paged ? invoicesController.parseInvoiceListExtras(req.query) : undefined;
+        } catch (err) {
+            if (sendListError(res, err)) return;
+            throw err;
+        }
+        if (!parsed.paged) {
+            markLegacyList(res);
+            const invoices = await invoicesController.getAllInvoices(orgId);
+            return res.json(createSuccessResponse(invoices, { count: invoices.length }));
+        }
+        const { rows, total } = await invoicesController.getInvoicesPage(orgId, parsed, extras!);
+        sendList(res, parsed, rows, total);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// Before "/:id", which would take "summary" as an id.
+router.get("/summary", requirePermission("view_invoices"), async (req, res, next) => {
+    try {
+        const orgId = req.user!.organization_id as string;
+        res.json(createSuccessResponse(await invoicesController.getInvoicesSummary(orgId)));
     } catch (err) {
         next(err);
     }
@@ -98,18 +126,19 @@ router.get("/:id/pdf", requirePermission("view_invoices"), async (req, res, next
 router.post("/:id/send", requirePermission("send_invoices"), async (req, res, next) => {
     try {
         const id = req.params.id as string;
-        const recipientEmail: string | undefined = req.body?.recipient_email;
-        if (!recipientEmail) {
+        const parsedEmail = recipientEmailSchema.safeParse(req.body?.recipient_email);
+        if (!parsedEmail.success) {
             return res
                 .status(400)
-                .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, "recipient_email is required"));
+                .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, "recipient_email must be a valid email address"));
         }
 
+        const recipientEmail = parsedEmail.data;
         const orgId = req.user!.organization_id as string;
 
         // Guard BEFORE the email, exactly as POST /quotes/:id/send does. The
         // status update below would reject an illegal move — INVOICE_TRANSITIONS
-        // has no edge to Sent from Viewed, PartiallyPaid, Paid or Void — but by
+        // has no edge to Sent from Void — but by
         // then the client already has it in their inbox and the invoice is left
         // sitting in its old status.
         const existing = await invoicesController.getInvoiceById(id, orgId);
@@ -118,20 +147,25 @@ router.post("/:id/send", requirePermission("send_invoices"), async (req, res, ne
                 .status(404)
                 .json(createErrorResponse(ErrorCodes.NOT_FOUND, "Invoice not found"));
         }
-        try {
-            assertValidInvoiceTransition(existing.status, "Sent");
-        } catch (e) {
-            if (e instanceof InvalidTransitionError) {
-                return res
-                    .status(422)
-                    .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, e.message));
+        const context = getUserContext(req);
+        const resend = (RESENDABLE_INVOICE_STATUSES as readonly string[]).includes(
+            existing.status,
+        );
+        if (!resend) {
+            try {
+                assertValidInvoiceTransition(existing.status, "Sent");
+            } catch (e) {
+                if (e instanceof InvalidTransitionError) {
+                    return res
+                        .status(422)
+                        .json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, e.message));
+                }
+                throw e;
             }
-            throw e;
         }
 
         // A re-send of an already finalized invoice is not a finalize and must not re-push.
         const finalizing = isInvoiceFinalizingTransition(existing.status, "Sent");
-        const context = getUserContext(req);
         if (finalizing) {
             const refusal = await invoicesController.qbTaxFinalizeRefusal(id, orgId);
             if (refusal) return res.status(409).json(taxRefusalResponse(refusal));
@@ -154,7 +188,15 @@ router.post("/:id/send", requirePermission("send_invoices"), async (req, res, ne
         }
 
         try {
-            await sendInvoiceEmail(id, recipientEmail, orgId);
+            const sent = await sendInvoiceEmail(id, recipientEmail, orgId);
+            await recordDocumentSend({
+                orgId,
+                event: resend ? 'invoice_resent' : 'invoice_sent',
+                entityId: id,
+                clientId: existing.client_id,
+                recipient: recipientEmail,
+                messageId: sent?.messageId ?? null,
+            });
         } catch (e: unknown) {
             // A missing document is not a delivery failure. Let the outer
             // handler answer it as a 404 rather than restating it as an email
@@ -194,6 +236,23 @@ router.post("/:id/send", requirePermission("send_invoices"), async (req, res, ne
                             (failure?.message ?? "Email could not be sent."),
                     ),
                 );
+        }
+        // Already delivered: the copy is out and recorded; the status stays.
+        if (resend) {
+            // No status write follows, so this is the history's only trace.
+            await logActivity({
+                event_type: "invoice.resent",
+                action: "sent",
+                entity_type: "invoice",
+                entity_id: id,
+                organization_id: orgId,
+                actor_type: "dispatcher",
+                actor_id: context.dispatcherId ?? null,
+                changes: { recipient_email: { old: null, new: recipientEmail } },
+                ip_address: context.ipAddress,
+                user_agent: context.userAgent,
+            });
+            return res.json(createSuccessResponse(existing));
         }
         const result = await invoicesController.updateInvoice(
             { params: { id }, body: { status: "Sent" } } as any,
@@ -248,13 +307,38 @@ router.post("/generate", requireModule("recurring_plans"), requirePermission("cr
 
         // Read schedule first — both the payload builder and the CAS guard must
         // use the same last_invoiced_at snapshot to prevent stale-scope bypass.
-        const schedule = await sdb.invoice_schedule.findFirst({ where: { recurring_plan_id: parsed.plan_id } });
+        const schedule = await sdb.invoice_schedule.findFirst({
+            where: { recurring_plan_id: parsed.plan_id },
+            include: { recurring_plan: { select: { timezone: true, starts_at: true } } },
+        });
 
-        const { payload, warnings } = await buildRecurringPlanInvoicePayload(
+        // A second press the same day would otherwise bill the next period early.
+        if (
+            schedule &&
+            schedule.frequency !== "on_visit_completion" &&
+            schedule.next_invoice_at &&
+            schedule.next_invoice_at > new Date()
+        ) {
+            const dueOn = schedule.next_invoice_at.toLocaleDateString("en-US", {
+                timeZone: schedule.recurring_plan.timezone,
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+            });
+            return res.status(400).json(createErrorResponse(
+                ErrorCodes.VALIDATION_ERROR,
+                `The next invoice for this plan isn't due until ${dueOn}.`,
+            ));
+        }
+
+        const { payload, warnings, empty } = await buildRecurringPlanInvoicePayload(
             parsed.plan_id,
             sdb,
             schedule ? { last_invoiced_at: schedule.last_invoiced_at } : undefined,
         );
+        if (empty) {
+            return res.status(400).json(createErrorResponse(ErrorCodes.VALIDATION_ERROR, "Nothing to bill for this period."));
+        }
         if (parsed.memo) payload.memo = parsed.memo;
         if (parsed.payment_terms_days != null) payload.payment_terms_days = parsed.payment_terms_days;
 
@@ -268,28 +352,30 @@ router.post("/generate", requireModule("recurring_plans"), requirePermission("cr
                     const created = await createInvoiceRecord(payload, orgId, context.dispatcherId, tx as unknown as Prisma.TransactionClient);
                     if (schedule && schedule.frequency !== "on_visit_completion") {
                         // Advance from the scheduled anchor date so a late run
-                        // doesn't skip billing periods (advanceNextInvoiceAt vs
-                        // calculateNextInvoiceAt which defaults from=now).
+                        // doesn't skip billing periods.
+                        const billedAt = new Date();
+                        const { timezone, starts_at } = schedule.recurring_plan;
+                        const anchor = scheduleAnchor(schedule, timezone);
+                        // The invoice just created bills today's period.
                         const nextInvoiceAt = schedule.next_invoice_at
-                            ? advanceNextInvoiceAt(
-                                schedule.frequency as ScheduleFrequency,
-                                schedule.day_of_month ?? null,
-                                schedule.day_of_week ?? null,
-                                schedule.generate_days_before ?? 0,
-                                schedule.next_invoice_at,
-                            )
-                            : calculateNextInvoiceAt(
-                                schedule.frequency as ScheduleFrequency,
-                                schedule.day_of_month ?? null,
-                                schedule.day_of_week ?? null,
-                                schedule.generate_days_before ?? 0,
-                            );
+                            ? advanceNextInvoiceAt(anchor, schedule.next_invoice_at)
+                            : calculateNextInvoiceAt(anchor, {
+                                from: billedAt,
+                                notBefore: notBeforeAfterBilled(
+                                    timezone,
+                                    starts_at,
+                                    {
+                                        last_invoiced_at: billedAt,
+                                        generate_days_before: anchor.generateDaysBefore,
+                                    },
+                                ),
+                            });
                         const updateResult = await tx.invoice_schedule.updateMany({
                             where: {
                                 id: schedule.id,
                                 last_invoiced_at: schedule.last_invoiced_at,
                             },
-                            data: { last_invoiced_at: new Date(), next_invoice_at: nextInvoiceAt },
+                            data: { last_invoiced_at: billedAt, next_invoice_at: nextInvoiceAt },
                         });
                         if (updateResult.count === 0) {
                             throw new Error("Invoice generation already in progress for this plan — try again");
@@ -477,12 +563,14 @@ router.delete(
                 context,
             );
             if (result.err) {
-                const status = result.err.includes("not found") ? 404 : 400;
+                const status =
+                    result.status ??
+                    (result.err.includes("not found") ? 404 : 400);
                 return res
                     .status(status)
                     .json(
                         createErrorResponse(
-                            ErrorCodes.DELETE_ERROR,
+                            result.code ?? ErrorCodes.DELETE_ERROR,
                             result.err,
                         ),
                     );

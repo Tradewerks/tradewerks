@@ -20,7 +20,9 @@ export default function SSOCompletePage() {
 		}
 
 		ssoExchange(code)
-			.then((result) => finishLogin(result))
+			.then((result) => result.challenge
+                ? navigate("/login", { replace: true, state: { challenge: result.challenge } })
+                : finishLogin(result as { token: string }))			
 			.catch(() => navigate("/login?sso=error", { replace: true }));
 	}, [finishLogin, navigate]);
 

@@ -8,6 +8,7 @@ import {
 	createErrorResponse,
 } from "./types/responses.js";
 import * as notificationsController from "./controllers/notificationsController.js";
+import { hideCostFromTechnicians } from "./lib/requirePermissions.js";
 import { startVisitReminderInterval } from "./services/notifications.js";
 import { startInvoiceSchedulerInterval } from "./services/invoiceScheduler.js";
 import { startFollowupSchedulerInterval } from "./services/followupScheduler.js";
@@ -16,7 +17,11 @@ import { startArrivalTrackingInterval } from "./services/arrivalTracker.js";
 import { startTrialSchedulerInterval } from "./services/trialScheduler.js";
 import { registerTaxReviewGauge } from "./services/tax/taxMetrics.js";
 import { startTaxRateRefreshInterval } from "./services/taxRateRefreshScheduler.js";
+import { startRecurringPlanSchedulerInterval } from "./services/recurringPlanScheduler.js";
 import { startReceiptOcrSweeper } from "./services/receiptOcrSweeper.js";
+import { startOrgPurgeSweeper } from "./services/orgPurge.js";
+import { startOutboxSweeperInterval } from "./services/customerComms/outboxSweeper.js";
+import { startRegistrationPollerInterval } from "./services/sms/registrationPoller.js";
 import { rearmWrappingUpTimers } from "./services/wrappingUpTimer.js";
 import { startInventoryImportProcessor } from "./services/inventoryImport/processor.js";
 import multer from "multer";
@@ -40,6 +45,7 @@ import { httpLogRedact } from "./lib/httpLogRedact.js";
 import http from "http";
 import { Server } from "socket.io";
 import { initSocket } from "./services/socketService.js";
+import { changeBufferMiddleware } from "./services/recordChanged.js";
 import { refreshAccessToken, verifyToken as verifyAccessToken } from "./services/jwtService.js";
 
 // ============================================
@@ -60,6 +66,7 @@ import jobVisitsRouter from "./routes/jobVisits.js";
 import occurrencesRouter from "./routes/occurrences.js";
 import orgRouter from "./routes/org.js";
 import organizationsRouter from "./routes/organizations.js";
+import accountRouter from "./routes/account.js";
 import quotesRouter from "./routes/quotes.js";
 import recurringPlansRouter from "./routes/recurringPlans.js";
 import reportsRouter from "./routes/reports.js";
@@ -77,9 +84,18 @@ import quickbooksRouter from "./routes/quickbooks.js";
 import oauthRouter from "./routes/oauth.js";
 import mfaRouter from "./routes/mfa.js";
 import platformRouter from "./routes/platform/index.js";
-import { platformProxyWarning, trustProxySetting } from "./platform/staffToken.js";
+import {
+	platformProxyWarning,
+	publicLinkProxyWarning,
+	trustProxySetting,
+} from "./platform/staffToken.js";
+import { publicUrlWarning } from "./lib/publicLink.js";
 import ssoRouter from "./routes/sso.js"
+import publicLinksRouter from "./routes/publicLinks.js";
 import followupsRouter from "./routes/followups.js";
+import customerCommsRouter from "./routes/customerComms.js";
+import smsAccountRouter from "./routes/smsAccount.js";
+import twilioWebhooksRouter from "./routes/twilioWebhooks.js";
 import projectsRouter from "./routes/projects.js";
 import searchRouter from "./routes/search.js";
 import assistantRouter from "./routes/assistant.js";
@@ -244,7 +260,7 @@ const verifyToken = async (req: Request, res: Response, next: NextFunction) => {
 				.status(403)
 				.json(
 					createErrorResponse(
-						ErrorCodes.INVALID_CREDENTIALS,
+						ErrorCodes.FORBIDDEN,
 						"Insufficient permissions",
 					),
 				);
@@ -262,6 +278,10 @@ const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
 if (trustProxy !== undefined) app.set("trust proxy", trustProxy);
 const proxyWarning = platformProxyWarning(process.env);
 if (proxyWarning) log.warn(proxyWarning);
+const publicProxyWarning = publicLinkProxyWarning(process.env);
+if (publicProxyWarning) log.warn(publicProxyWarning);
+const urlWarning = publicUrlWarning(process.env);
+if (urlWarning) log.error(urlWarning);
 
 assertRegistry();
 assertBusinessTypes();
@@ -290,6 +310,7 @@ app.get("/metrics", (req, res) =>
 	prometheusExporter.getMetricsRequestHandler(req, res),
 );
 app.use(requestLogger);
+app.use(changeBufferMiddleware);
 
 let frontend: string | undefined = process.env["FRONTEND_URL"];
 if (!frontend) {
@@ -320,7 +341,11 @@ startMaintenanceReminderInterval();
 startArrivalTrackingInterval();
 startTrialSchedulerInterval();
 startTaxRateRefreshInterval();
+startRecurringPlanSchedulerInterval();
 startReceiptOcrSweeper();
+startOrgPurgeSweeper();
+startOutboxSweeperInterval();
+startRegistrationPollerInterval();
 registerTaxReviewGauge();
 startInventoryImportProcessor();
 rearmWrappingUpTimers().catch((e) =>
@@ -493,8 +518,7 @@ app.post("/reset-password", async (req, res, next) => {
 					),
 				);
 		}
-		const authResult = await issueAuthTokens(res, result.userId, result.role);
-		res.json(createSuccessResponse(authResult?.data ?? null));
+		res.json(createSuccessResponse({ email: result.email }));
 	} catch (err) {
 		next(err);
 	}
@@ -543,6 +567,13 @@ app.post("/integrations/quickbooks/webhook", (req, res) => {
 	return handleQBWebhook(req, res);
 });
 app.post("/integrations/postmark/webhook", handlePostmarkWebhook);
+// Twilio posts form-encoded and signs it; the router checks the signature.
+// No rate limit: callbacks come in bursts from Twilio's shared IPs.
+app.use(
+	"/integrations/twilio",
+	express.urlencoded({ extended: false }),
+	twilioWebhooksRouter,
+);
 
 // ================================================================================
 // OAUTH2 AUTHORIZATION SERVER 
@@ -582,9 +613,19 @@ app.use("/platform", platformRouter);
 app.use("/auth/sso", ssoRouter);
 
 // ================================================================================
+// PUBLIC CUSTOMER LINKS (unauthenticated; token in body/query, never the path)
+// ================================================================================
+app.use("/public", publicLinksRouter);
+
+// ================================================================================
 // ORGANIZATION (unlike org this is used for registration and doesn't require auth)
 // ================================================================================
 app.use("/organizations", organizationsRouter);
+
+// ================================================================================
+// ACCOUNT (the signed-in person's own account: deletion)
+// ================================================================================
+app.use("/account", verifyToken, accountRouter);
 
 // ================================================================================
 // ORGANIZATION ROLES
@@ -656,7 +697,7 @@ app.use("/email", verifyToken, emailRouter);
 // ============================================
 // Deliberately mounted before the main inventory router and its /:id routes.
 app.use("/inventory/imports", verifyToken, requireModule("inventory"), inventoryImportsRouter);
-app.use("/inventory", verifyToken, requireModule("inventory"), inventoryRouter);
+app.use("/inventory", verifyToken, requireModule("inventory"), hideCostFromTechnicians, inventoryRouter);
 
 // ============================================
 // SUPPLIERS (vendor origin for purchased stock)
@@ -715,6 +756,18 @@ app.use("/integrations/quickbooks", verifyToken, requireModule("quickbooks"), qu
 app.use("/followups", verifyToken, requireModule("followups"), followupsRouter);
 
 // ============================================
+// CUSTOMER MESSAGES (automatic visit emails and texts)
+// ============================================
+app.use(
+	"/customer-comms",
+	verifyToken,
+	requireModule("customer_comms"),
+	customerCommsRouter,
+);
+// Registration for the org's own texting number (A2P 10DLC).
+app.use("/sms-account", verifyToken, requireModule("sms"), smsAccountRouter);
+
+// ============================================
 // PROJECTS
 // ============================================
 app.use("/projects", verifyToken, requireModule("projects"), projectsRouter);
@@ -747,6 +800,9 @@ app.use("/", verifyToken, clientsContactsRouter);
 app.get("/logs/recent", verifyToken, ...recentActivityRoute);
 app.use(notFoundHandler);
 app.use(errorHandler);
+
+// Node exits on an unhandled rejection; a stray background promise shouldn't take every request down.
+process.on("unhandledRejection", (err) => log.error({ err }, "Unhandled promise rejection"));
 
 server.listen(port, () => {
 	log.info({ port }, "Server started");

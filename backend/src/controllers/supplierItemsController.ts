@@ -1,6 +1,7 @@
 import { ZodError } from "zod";
 import { getScopedDb, type UserContext } from "../lib/context.js";
 import { logActivity } from "../services/logger.js";
+import { normalizeProductCode } from "../lib/productCode.js";
 import {
 	listSupplierItemsQuerySchema,
 	upsertSupplierItemSchema,
@@ -142,7 +143,12 @@ export const upsertSupplierItem = async (
 		if (!item) return { err: "Inventory item not found" };
 
 		const editable = {
-			...(parsed.vendor_sku !== undefined ? { vendor_sku: parsed.vendor_sku } : {}),
+			...(parsed.vendor_sku !== undefined
+				? {
+						vendor_sku: parsed.vendor_sku,
+						vendor_sku_key: normalizeProductCode(parsed.vendor_sku),
+					}
+				: {}),
 			...(parsed.contract_price !== undefined
 				? { contract_price: parsed.contract_price }
 				: {}),
@@ -238,7 +244,12 @@ export const updateSupplierItem = async (
 			}
 			return tx.supplier_item.update({
 				where: { id: supplierItemId },
-				data: parsed,
+				data: {
+					...parsed,
+					...(parsed.vendor_sku !== undefined
+						? { vendor_sku_key: normalizeProductCode(parsed.vendor_sku) }
+						: {}),
+				},
 				select: SUPPLIER_ITEM_SELECT,
 			});
 		});

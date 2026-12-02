@@ -16,6 +16,7 @@
 
 import { ENTITY_MODULE, namesWithModuleOn } from "../lib/entitlements/ownership.js";
 import { getScopedDb } from "../lib/context.js";
+import { jobAssignedWhere, visitAssignedWhere } from "../lib/assignedScope.js";
 
 export const SEARCHABLE_TYPES = [
 	"client",
@@ -28,6 +29,7 @@ export const SEARCHABLE_TYPES = [
 	"contact",
 	"project",
 	"inventory_item",
+	"recurring_plan",
 ] as const;
 
 export type SearchEntityType = (typeof SEARCHABLE_TYPES)[number];
@@ -50,6 +52,8 @@ export interface SearchOptions {
 	types?: readonly SearchEntityType[];
 	/** Hits per type, 1-50. Total results are at most limit × types.length. */
 	limit?: number;
+	/** Set for a view_assigned_jobs-only caller: job and visit hits are theirs alone. */
+	assignedTechId?: string;
 }
 
 export interface SearchOutcome {
@@ -82,6 +86,7 @@ export const SEARCH_TYPE_PERMISSIONS: Record<SearchEntityType, readonly string[]
 	contact: ["view_clients"],
 	project: ["view_projects"],
 	inventory_item: ["view_inventory"],
+	recurring_plan: ["view_recurring_plans"],
 };
 
 /** The subset of types these permissions may search. */
@@ -101,7 +106,7 @@ const join = (...parts: Array<string | null | undefined>) => {
 	return kept.length ? kept.join(" · ") : undefined;
 };
 
-type Searcher = (db: ScopedDb, q: string, take: number) => Promise<SearchHit[]>;
+type Searcher = (db: ScopedDb, q: string, take: number, assignedTechId?: string) => Promise<SearchHit[]>;
 
 const SEARCHERS: Record<SearchEntityType, Searcher> = {
 	client: async (db, q, take) => {
@@ -120,10 +125,11 @@ const SEARCHERS: Record<SearchEntityType, Searcher> = {
 		}));
 	},
 
-	job: async (db, q, take) => {
+	job: async (db, q, take, assignedTechId) => {
 		const rows = await db.job.findMany({
 			where: {
-				OR: [{ job_number: like(q) }, { name: like(q) }, { description: like(q) }, { address: like(q) }],
+				OR: [{ job_number: like(q) }, { name: like(q) }, { description: like(q) }, { address: like(q) }, { client: { name: like(q) } }],
+				...(assignedTechId ? jobAssignedWhere(assignedTechId) : {}),
 			},
 			select: {
 				id: true,
@@ -149,7 +155,7 @@ const SEARCHERS: Record<SearchEntityType, Searcher> = {
 	quote: async (db, q, take) => {
 		const rows = await db.quote.findMany({
 			where: {
-				OR: [{ quote_number: like(q) }, { title: like(q) }, { description: like(q) }, { address: like(q) }],
+				OR: [{ quote_number: like(q) }, { title: like(q) }, { description: like(q) }, { address: like(q) }, { client: { name: like(q) } }],
 			},
 			select: {
 				id: true,
@@ -173,7 +179,9 @@ const SEARCHERS: Record<SearchEntityType, Searcher> = {
 
 	request: async (db, q, take) => {
 		const rows = await db.request.findMany({
-			where: { OR: [{ title: like(q) }, { description: like(q) }, { address: like(q) }] },
+			where: {
+				OR: [{ title: like(q) }, { description: like(q) }, { address: like(q) }, { client: { name: like(q) } }],
+			},
 			select: {
 				id: true,
 				title: true,
@@ -217,12 +225,19 @@ const SEARCHERS: Record<SearchEntityType, Searcher> = {
 		}));
 	},
 
-	visit: async (db, q, take) => {
+	visit: async (db, q, take, assignedTechId) => {
 		// job_visit has no organization_id of its own; getScopedDb pins it through
 		// the parent job (RELATION_SCOPED_MODELS in lib/context.ts).
 		const rows = await db.job_visit.findMany({
 			where: {
-				OR: [{ name: like(q) }, { description: like(q) }, { job: { job_number: like(q) } }],
+				OR: [
+					{ name: like(q) },
+					{ description: like(q) },
+					{ job: { job_number: like(q) } },
+					{ job: { name: like(q) } },
+					{ job: { client: { name: like(q) } } },
+				],
+				...(assignedTechId ? visitAssignedWhere(assignedTechId) : {}),
 			},
 			select: {
 				id: true,
@@ -341,6 +356,24 @@ const SEARCHERS: Record<SearchEntityType, Searcher> = {
 			route: `/dispatch/inventory/items/${r.id}`,
 		}));
 	},
+	recurring_plan: async (db, q, take) => {
+		const rows = await db.recurring_plan.findMany({
+			where: {
+				OR: [{ name: like(q) }, { description: like(q) }, { address: like(q) }, { client: { name: like(q) } }],
+			},
+			select: { id: true, name: true, address: true, status: true, client: { select: { name: true } } },
+			orderBy: { created_at: "desc" },
+			take,
+		});
+		return rows.map((r) => ({
+			id: r.id,
+			type: "recurring_plan" as const,
+			label: r.name,
+			sublabel: join(r.client?.name, r.address),
+			status: r.status,
+			route: `/dispatch/recurring-plans/${r.id}`,
+		}));
+	},
 };
 
 /**
@@ -367,7 +400,9 @@ export async function searchRecords(organizationId: string, options: SearchOptio
 	}
 
 	const db = getScopedDb(organizationId);
-	const batches = await Promise.all(types.map((type) => SEARCHERS[type](db, query, limit)));
+	const batches = await Promise.all(
+		types.map((type) => SEARCHERS[type](db, query, limit, options.assignedTechId)),
+	);
 
 	return {
 		hits: batches.flat(),

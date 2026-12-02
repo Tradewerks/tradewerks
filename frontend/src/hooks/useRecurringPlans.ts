@@ -20,6 +20,9 @@ import type {
 	RecurringTaxEstimateInput,
 } from "../types/recurringPlans";
 import * as recurringPlanApi from "../api/recurringPlans";
+import { useToast } from "../components/ui/useToast";
+import { qk } from "../lib/queryKeys";
+import type { BoardResponse } from "../types/board";
 import type { Job } from "../types/jobs";
 
 const useQuery = moduleQuery("recurring_plans");
@@ -67,15 +70,15 @@ export const useCreateRecurringPlanMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.createRecurringPlan,
-		onSuccess: async (newPlan: RecurringPlan) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (newPlan: RecurringPlan) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["clients", newPlan.client_id],
 			});
-			await queryClient.invalidateQueries({ queryKey: ["clients"] });
+			void queryClient.invalidateQueries({ queryKey: ["clients"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
 			if (newPlan.job_container?.id) {
 				queryClient.setQueryData(
@@ -86,7 +89,7 @@ export const useCreateRecurringPlanMutation = (): UseMutationResult<
 
 			// Set the plan by its own ID in cache
 			queryClient.setQueryData(["recurringPlans", newPlan.id], newPlan);
-			await queryClient.invalidateQueries({ queryKey: ["activity-feed"] });
+			void queryClient.invalidateQueries({ queryKey: ["activity-feed"] });
 		},
 	});
 };
@@ -101,19 +104,19 @@ export const useUpdateRecurringPlanMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, updates }) =>
 			recurringPlanApi.updateRecurringPlan(jobId, updates),
-		onSuccess: async (updatedPlan, variables) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, variables) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["clients", updatedPlan.client_id],
 			});
-			await queryClient.invalidateQueries({ queryKey: ["clients"] });
+			void queryClient.invalidateQueries({ queryKey: ["clients"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
 			// If rule or line_items were updated, invalidate  related occurrences
 			if (variables.updates.rule || variables.updates.line_items) {
-				await queryClient.invalidateQueries({
+				void queryClient.invalidateQueries({
 					queryKey: ["jobs", variables.jobId, "occurrences"],
 				});
 			}
@@ -140,10 +143,10 @@ export const useUpdateRecurringPlanLineItemsMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, updates }) =>
 			recurringPlanApi.updateRecurringPlanLineItems(jobId, updates),
-		onSuccess: async (updatedPlan, variables) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, variables) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "occurrences"],
 			});
 
@@ -172,10 +175,10 @@ export const usePauseRecurringPlanMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.pauseRecurringPlan,
-		onSuccess: async (updatedPlan, jobId) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, jobId) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
 			queryClient.setQueryData(["jobs", jobId, "recurringPlan"], updatedPlan);
 			queryClient.setQueryData(["recurringPlans", updatedPlan.id], updatedPlan);
@@ -192,10 +195,10 @@ export const useResumeRecurringPlanMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.resumeRecurringPlan,
-		onSuccess: async (updatedPlan, jobId) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, jobId) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
 			queryClient.setQueryData(["jobs", jobId, "recurringPlan"], updatedPlan);
 			queryClient.setQueryData(["recurringPlans", updatedPlan.id], updatedPlan);
@@ -212,12 +215,12 @@ export const useCancelRecurringPlanMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.cancelRecurringPlan,
-		onSuccess: async (updatedPlan, jobId) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, jobId) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "occurrences"],
 			});
 
@@ -236,10 +239,29 @@ export const useCompleteRecurringPlanMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.completeRecurringPlan,
-		onSuccess: async (updatedPlan, jobId) => {
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+		onSuccess: (updatedPlan, jobId) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+
+			queryClient.setQueryData(["jobs", jobId, "recurringPlan"], updatedPlan);
+			queryClient.setQueryData(["recurringPlans", updatedPlan.id], updatedPlan);
+		},
+	});
+};
+
+export const useRenewRecurringPlanMutation = (): UseMutationResult<
+	RecurringPlan,
+	Error,
+	{ jobId: string; ends_at: string | null }
+> => {
+	const queryClient = useQueryClient();
+
+	return useMutation({
+		mutationFn: ({ jobId, ends_at }) => recurringPlanApi.renewRecurringPlan(jobId, ends_at),
+		onSuccess: (updatedPlan, { jobId }) => {
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
 
 			queryClient.setQueryData(["jobs", jobId, "recurringPlan"], updatedPlan);
 			queryClient.setQueryData(["recurringPlans", updatedPlan.id], updatedPlan);
@@ -275,17 +297,18 @@ export const useGenerateOccurrencesMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, input }) =>
 			recurringPlanApi.generateOccurrences(jobId, input),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "occurrences"],
 			});
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "recurringPlan"],
 			});
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["recurringPlans"],
 			});
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({ queryKey: qk.board.all });
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs"],
 			});
 		},
@@ -302,22 +325,24 @@ export const useSkipOccurrenceMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ occurrenceId, input }) =>
 			recurringPlanApi.skipOccurrence(occurrenceId, input),
-		onSuccess: async (_, variables) => {
+		onSuccess: (_, variables) => {
 			const { jobId } = variables;
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "occurrences"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "recurringPlan"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["recurringPlans"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({ queryKey: qk.board.all });
+
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs"],
 			});
 		},
@@ -328,17 +353,26 @@ export const useSkipOccurrenceMutation = (): UseMutationResult<
 };
 
 export const useRescheduleOccurrenceMutation = (): UseMutationResult<
-	RecurringOccurrence,
+	recurringPlanApi.RescheduledOccurrence,
 	Error,
 	{ occurrenceId: string; jobId: string; input: RescheduleOccurrenceInput }
 > => {
 	const queryClient = useQueryClient();
+	const toast = useToast();
 
 	return useMutation({
 		mutationFn: ({ occurrenceId, input }) =>
 			recurringPlanApi.rescheduleOccurrence(occurrenceId, input),
-		onSuccess: async (updatedOccurrence, variables) => {
+		onSuccess: (updatedOccurrence, variables) => {
 			const { jobId } = variables;
+			const kept = updatedOccurrence.kept_visits ?? 0;
+			if (kept > 0) {
+				toast.info(
+					kept === 1
+						? "1 visit already scheduled kept its time"
+						: `${kept} visits already scheduled kept their time`,
+				);
+			}
 
 			// Immediately patch the jobs cache so the card appears on the new date
 			// without waiting for the network refetch to complete.
@@ -355,19 +389,45 @@ export const useRescheduleOccurrenceMutation = (): UseMutationResult<
 				});
 			});
 
-			await queryClient.invalidateQueries({
+			// The board carries occurrences too; move the card now, refetch settles it.
+			queryClient.setQueriesData<BoardResponse>({ queryKey: qk.board.all }, (old) =>
+				old?.occurrences
+					? {
+							...old,
+							occurrences: old.occurrences.map((occ) =>
+								occ.id === updatedOccurrence.id
+									? {
+											...occ,
+											occurrence_start_at: String(updatedOccurrence.occurrence_start_at),
+											occurrence_end_at: String(updatedOccurrence.occurrence_end_at),
+											arrival_constraint: updatedOccurrence.arrival_constraint,
+											finish_constraint: updatedOccurrence.finish_constraint,
+											arrival_time: updatedOccurrence.arrival_time ?? null,
+											arrival_window_start: updatedOccurrence.arrival_window_start ?? null,
+											arrival_window_end: updatedOccurrence.arrival_window_end ?? null,
+											finish_time: updatedOccurrence.finish_time ?? null,
+										}
+									: occ,
+							),
+						}
+					: old,
+			);
+
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "occurrences"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "recurringPlan"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["recurringPlans"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({ queryKey: qk.board.all });
+
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs"],
 			});
 		},
@@ -386,12 +446,13 @@ export const useBulkSkipOccurrencesMutation = (): UseMutationResult<
 
 	return useMutation({
 		mutationFn: recurringPlanApi.bulkSkipOccurrences,
-		onSuccess: async () => {
-			await queryClient.invalidateQueries({
+		onSuccess: () => {
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs"],
 				predicate: (query) => query.queryKey.includes("occurrences"),
 			});
-			await queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+			void queryClient.invalidateQueries({ queryKey: ["recurringPlans"] });
+			void queryClient.invalidateQueries({ queryKey: qk.board.all });
 		},
 		onError: (error) => {
 			console.error("Bulk skip occurrences mutation error:", error);
@@ -409,23 +470,24 @@ export const useGenerateVisitFromOccurrenceMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ occurrenceId }) =>
 			recurringPlanApi.generateVisitFromOccurrence(occurrenceId),
-		onSuccess: async (result, variables) => {
+		onSuccess: (result, variables) => {
 			const { jobId } = variables;
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "occurrences"],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", jobId, "visits"],
 			});
 
-			await queryClient.invalidateQueries({ queryKey: ["jobVisits"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobVisits"] });
 
-			await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+			void queryClient.invalidateQueries({ queryKey: qk.board.all });
 
 			if (result.visit_id) {
-				await queryClient.invalidateQueries({
+				void queryClient.invalidateQueries({
 					queryKey: ["jobVisits", result.visit_id],
 				});
 			}
@@ -464,8 +526,8 @@ export const useCreateRecurringPlanNoteMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, data }) =>
 			recurringPlanApi.createRecurringPlanNote(jobId, data),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "recurringPlan", "notes"],
 			});
 		},
@@ -482,8 +544,8 @@ export const useUpdateRecurringPlanNoteMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, noteId, data }) =>
 			recurringPlanApi.updateRecurringPlanNote(jobId, noteId, data),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "recurringPlan", "notes"],
 			});
 		},
@@ -500,8 +562,8 @@ export const useDeleteRecurringPlanNoteMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ jobId, noteId }) =>
 			recurringPlanApi.deleteRecurringPlanNote(jobId, noteId),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["jobs", variables.jobId, "recurringPlan", "notes"],
 			});
 		},

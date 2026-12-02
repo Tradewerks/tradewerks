@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Plus, ScanLine, Split, Trash2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Check, Plus, ScanLine, Search, Split, Trash2, X } from "lucide-react";
+import { MatchSourceTag } from "../../fieldPurchases/MatchSourceTag";
 import { OcrLineMark } from "../../fieldPurchases/OcrLineMark";
 import { money } from "../../fieldPurchases/fieldPurchaseFormat";
-import type { FieldPurchase } from "../../../types/fieldPurchases";
+import type { FieldPurchase, FieldPurchaseMatchSource } from "../../../types/fieldPurchases";
 import BulkDispositionBar from "./BulkDispositionBar";
 import {
 	applySheetDisposition,
@@ -18,6 +20,12 @@ import LineStockDisclosure from "./LineStockDisclosure";
 import RefundPartPicker, { RefundLineStock } from "./RefundPartPicker";
 import TechSelect from "./TechSelect";
 import { sheetCopy } from "./sheetCopy";
+
+const CODE_TIERS: FieldPurchaseMatchSource[] = ["vendor_sku", "barcode", "sku", "alt_id"];
+const codeLinked = (d: LineDraft) =>
+	d.match_source != null && CODE_TIERS.includes(d.match_source);
+const CODE_ACTION =
+	"flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap border-l border-border px-3 text-xs font-medium transition-colors duration-150 ease-out";
 
 /** A job the receipt covers, as the line editor needs to name it. */
 export interface LineJobOption {
@@ -85,7 +93,9 @@ export default function PurchaseLineEditor({
 	sheetDisposition,
 	onSheetDispositionChange,
 }: Props) {
+	const { t } = useTranslation();
 	const copy = sheetCopy(purchase.kind);
+	const noun = copy.noun;
 	// Null off a refund, so every refund-only branch below keys off this.
 	const parentLines = purchase.kind === "refund" ? (purchase.parent?.lines ?? []) : null;
 	const isSplit = jobs.length > 1;
@@ -97,6 +107,15 @@ export default function PurchaseLineEditor({
 	const bulk = parentLines ? undefined : sheetDisposition;
 	// One line is its own bulk answer: a bar above it would ask the same question twice.
 	const showBulk = bulk != null && lines.length >= 2;
+
+	// The line whose picker should open: on its code ("Find by code") or blank (after
+	// "Not this item", where the code would only find the item just rejected).
+	// `n` re-opens it on a second press.
+	const [seek, setSeek] = useState<{ key: string; mode: "code" | "blank"; n: number } | null>(
+		null
+	);
+	const seekLine = (key: string, mode: "code" | "blank") =>
+		setSeek((s) => ({ key, mode, n: (s?.n ?? 0) + 1 }));
 
 	// Every change goes out with following lines already on the sheet's answer, so a
 	// line added, seeded, split or repriced never carries a stale one to submit.
@@ -173,8 +192,7 @@ export default function PurchaseLineEditor({
 					{copy.linesTitle}
 				</h2>
 				<span className="text-xs tabular-nums text-text-muted">
-					{lines.length} item{lines.length === 1 ? "" : "s"} ·{" "}
-					{money(linesTotal)}
+					{t("lines.count", { count: lines.length, total: money(linesTotal) })}
 				</span>
 			</div>
 
@@ -190,10 +208,7 @@ export default function PurchaseLineEditor({
 				>
 					<ScanLine aria-hidden size={14} className="flex-shrink-0" />
 					<span className="min-w-0 flex-1">
-						{pending.length} item
-						{pending.length === 1 ? "" : "s"} read from the {copy.noun}{" "}
-						{pending.length === 1 ? "hasn't" : "haven't"} been added yet — tap to
-						add {pending.length === 1 ? "it" : "them"}
+						{t("lines.pending", { count: pending.length, noun })}
 					</span>
 				</button>
 			)}
@@ -204,10 +219,10 @@ export default function PurchaseLineEditor({
 			<div role="status" aria-live="polite" className="sr-only">
 				{[
 					pending.length > 0
-						? `${pending.length} item${pending.length === 1 ? "" : "s"} read from the ${copy.noun} ${pending.length === 1 ? "hasn't" : "haven't"} been added yet.`
+						? t("lines.pendingStatus", { count: pending.length, noun })
 						: "",
 					lowConfidenceCount > 0
-						? `${lowConfidenceCount} item${lowConfidenceCount === 1 ? "" : "s"} read with low confidence — check ${lowConfidenceCount === 1 ? "it" : "them"} against the ${copy.noun}.`
+						? t("lines.lowConfidence", { count: lowConfidenceCount, noun })
 						: "",
 				]
 					.filter(Boolean)
@@ -267,7 +282,9 @@ export default function PurchaseLineEditor({
 								{editable && isSplit && (
 									<button
 										type="button"
-										aria-label={`Split ${d.description || "this item"} across two jobs`}
+										aria-label={t("lines.split", {
+											name: d.description || t("lines.thisItem"),
+										})}
 										onClick={() =>
 											split(i)
 										}
@@ -282,7 +299,7 @@ export default function PurchaseLineEditor({
 								{editable && (
 									<button
 										type="button"
-										aria-label="Remove item"
+										aria-label={t("lines.remove")}
 										onClick={() =>
 											emit(
 												lines.filter(
@@ -305,10 +322,70 @@ export default function PurchaseLineEditor({
 								)}
 							</div>
 
-							<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-								<label>
+							{d.product_code && (
+								<div className="mt-2">
 									<span className="mb-1 block text-xs text-text-muted">
-										Qty
+										{t("lines.partCode")}
+									</span>
+									{/* Read as a field beside qty and price; the action is a
+									    segment of it rather than a button floating loose. */}
+									<div className="flex min-h-11 items-stretch overflow-hidden rounded-md border border-border bg-base">
+										<span className="flex min-w-0 flex-1 items-center break-all px-2 py-1 font-mono text-sm text-text-primary">
+											{d.product_code}
+										</span>
+									{editable && d.item && codeLinked(d) && (
+										<button
+											type="button"
+											onClick={() => {
+												seekLine(d.key, "blank");
+												edit(i, {
+													item: null,
+													inventory_item_id: "",
+													match_source: "declined",
+													declinedCodeMatch: true,
+												});
+											}}
+											className={`${CODE_ACTION} text-text-secondary hover:bg-surface hover:text-error-text`}
+										>
+											<X aria-hidden size={14} />
+											{t("lines.notThisItem")}
+										</button>
+									)}
+									{/* An unknown or shared code links nothing on its own; the
+									    search is offered rather than run for every such line. */}
+									{editable && !d.item && !d.declinedCodeMatch && (
+										<button
+											type="button"
+											onClick={() => seekLine(d.key, "code")}
+											className={`${CODE_ACTION} bg-primary-bg text-primary-text hover:bg-primary-bg-dim`}
+										>
+											<Search aria-hidden size={14} />
+											{t("lines.findByCode")}
+										</button>
+									)}
+									</div>
+									{/* The name in the summary below truncates, and a wrong
+									    size or rating only shows at the end of it. */}
+									{d.item && d.match_source && (
+										<p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-text-secondary">
+											<MatchSourceTag source={d.match_source} />
+											{codeLinked(d) && (
+												<span className="min-w-0 break-words">
+													{t("lines.linkedTo", { name: d.item.name })}
+												</span>
+											)}
+										</p>
+									)}
+								</div>
+							)}
+
+							{/* Laid out as the sum it is - qty × price = total - so the
+							    total reads as the result rather than a field that lost
+							    its border. */}
+							<div className="mt-2 flex items-end gap-1.5">
+								<label className="w-20 flex-shrink-0">
+									<span className="mb-1 block text-xs text-text-muted">
+										{t("lines.qty")}
 									</span>
 									<input
 										value={d.quantity}
@@ -324,9 +401,15 @@ export default function PurchaseLineEditor({
 										className="h-11 w-full rounded-md border border-border bg-base px-2 text-sm tabular-nums text-text-primary disabled:opacity-60"
 									/>
 								</label>
-								<label>
+								<span
+									aria-hidden
+									className="flex h-11 flex-shrink-0 items-center text-sm text-text-muted"
+								>
+									×
+								</span>
+								<label className="min-w-0 flex-1">
 									<span className="mb-1 block text-xs text-text-muted">
-										Unit price
+										{t("lines.unitPrice")}
 									</span>
 									<input
 										value={d.unit_price}
@@ -342,13 +425,17 @@ export default function PurchaseLineEditor({
 										className="h-11 w-full rounded-md border border-border bg-base px-2 text-sm tabular-nums text-text-primary disabled:opacity-60"
 									/>
 								</label>
-								{/* Under the two it is derived from, so the pair a technician actually
-								    types keeps the full width. */}
-								<div className="col-span-2 sm:col-span-1">
+								<span
+									aria-hidden
+									className="flex h-11 flex-shrink-0 items-center text-sm text-text-muted"
+								>
+									=
+								</span>
+								<div className="min-w-[4.5rem] flex-shrink-0 text-right">
 									<span className="mb-1 block text-xs text-text-muted">
-										Line
+										{t("lines.lineTotal")}
 									</span>
-									<p className="h-11 rounded-md border border-transparent px-2 text-sm leading-[2.75rem] tabular-nums text-text-secondary">
+									<p className="flex h-11 items-center justify-end text-sm font-semibold tabular-nums text-text-primary">
 										{money(
 											(Number(
 												d.quantity
@@ -368,7 +455,7 @@ export default function PurchaseLineEditor({
 							{isSplit && (
 								<label className="mt-2 block min-w-0">
 									<span className="mb-1 block text-xs text-text-muted">
-										Job
+										{t("lines.job")}
 									</span>
 									<TechSelect
 										value={
@@ -386,7 +473,7 @@ export default function PurchaseLineEditor({
 									>
 										{/* Blank is a real state, not a placeholder: submit
 										    refuses while any line is still on it. */}
-										<option value="">Choose a job</option>
+										<option value="">{t("lines.chooseJob")}</option>
 										{jobs.map((j) => (
 											<option
 												key={
@@ -415,7 +502,41 @@ export default function PurchaseLineEditor({
 									draft={d}
 									editable={editable}
 									myVehicle={myVehicle}
-									onChange={(patch) => edit(i, patch)}
+									seek={
+										seek?.key === d.key
+											? { mode: seek.mode, n: seek.n }
+											: null
+									}
+									onChange={(patch) => {
+										if ("item" in patch) {
+											// A hand pick on a coded line is `manual` once saved;
+											// shown so now rather than after the round trip.
+											if (patch.item) {
+												patch = {
+													...patch,
+													match_source: d.product_code
+														? "manual"
+														: null,
+												};
+											} else if (
+												d.product_code &&
+												(d.item || d.declinedCodeMatch)
+											) {
+												// Clearing any item off a coded line, hand-picked
+												// or not, is rejecting the code: left unsaid, the
+												// server re-links its match on save.
+												patch = {
+													...patch,
+													match_source: "declined",
+													declinedCodeMatch: true,
+												};
+											} else {
+												patch = { ...patch, match_source: null };
+											}
+											setSeek(null);
+										}
+										edit(i, patch);
+									}}
 									following={
 										showBulk
 											? !d.dispositionPinned
@@ -439,15 +560,29 @@ export default function PurchaseLineEditor({
 							{lowConfidence && !d.acknowledged && (
 								<p className="mt-2 inline-flex items-center gap-1 text-xs text-warning-text">
 									<OcrLineMark confidence={d.ocrConfidence!} />{" "}
-									Read with low confidence — check it against the{" "}
-									{copy.noun}
+									{t("lines.lowLine", { noun })}
 								</p>
 							)}
 
+							{/* A full-width toggle rather than a bare checkbox: every line
+							    blocks submit until confirmed, so the pending ones have to
+							    stand out from the done ones at a glance. Low-confidence
+							    lines go amber because those are the ones likely misread. */}
 							{editable && (
-								<label className="-mx-1 mt-2 flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-xs text-text-secondary">
+								<label
+									className={`relative mt-3 flex min-h-12 cursor-pointer items-center justify-center gap-2.5 rounded-lg border px-3 py-2 text-center text-sm transition-colors duration-150 ease-out has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary ${
+										d.acknowledged
+											? "border-success-border bg-success-bg font-medium text-success-text"
+											: lowConfidence
+												? "border-warning bg-warning-bg font-semibold text-warning-text"
+												: "border-primary bg-primary-bg font-semibold text-primary-text hover:bg-primary-bg-dim"
+									}`}
+								>
+									{/* The visible copy changes with the state; the name stays
+									    the one statement being checked. */}
 									<input
 										type="checkbox"
+										aria-label={t("lines.matches", { noun })}
 										checked={
 											d.acknowledged
 										}
@@ -459,19 +594,45 @@ export default function PurchaseLineEditor({
 														.checked,
 											})
 										}
-										className="h-5 w-5 accent-primary"
+										className="sr-only"
 									/>
-									This item matches the{" "}
-									{copy.noun}
+									{d.acknowledged ? (
+										<>
+											<span
+												aria-hidden
+												className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-success text-[var(--color-base)]"
+											>
+												<Check
+													size={12}
+													strokeWidth={3}
+												/>
+											</span>
+											<span aria-hidden className="min-w-0 text-balance">
+												{t("lines.approvedMatch", { noun })}
+											</span>
+										</>
+									) : (
+										<>
+											<Check
+												aria-hidden
+												size={16}
+												strokeWidth={2.5}
+												className="flex-shrink-0"
+											/>
+											<span aria-hidden className="min-w-0 text-balance">
+												{t("lines.confirmMatch", { noun })}
+											</span>
+										</>
+									)}
 								</label>
 							)}
 							{!editable && d.acknowledged && (
-								<p className="mt-2 inline-flex items-center gap-1 text-xs text-success">
+								<p className="mt-3 flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-success-border bg-success-bg px-3 text-xs font-medium text-success-text">
 									<Check
 										aria-hidden
-										size={12}
-									/>{" "}
-									Confirmed
+										size={14}
+									/>
+									{t("lines.approvedMatch", { noun })}
 								</p>
 							)}
 						</div>
@@ -492,16 +653,18 @@ export default function PurchaseLineEditor({
 							),
 						])
 					}
-					className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-sm font-medium text-text-secondary hover:bg-surface-raised"
+					// An empty slot at the end of the list rather than a peer of the
+					// lines: a scanned receipt usually brings its own, so this is the
+					// fallback, not the next step.
+					className="mt-3 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border text-sm font-medium text-text-muted transition-colors duration-150 ease-out hover:border-primary-border hover:bg-primary-bg-subtle hover:text-primary-text"
 				>
-					<Plus aria-hidden size={14} /> Add item
+					<Plus aria-hidden size={14} /> {t("lines.add")}
 				</button>
 			)}
 
 			{editable && unconfirmed > 0 && (
 				<p className="mt-2 text-xs text-text-muted">
-					{unconfirmed} item{unconfirmed === 1 ? "" : "s"} left to check against the{" "}
-					{copy.noun}.
+					{t("lines.unconfirmed", { count: unconfirmed, noun })}
 				</p>
 			)}
 
@@ -509,10 +672,9 @@ export default function PurchaseLineEditor({
 			    rows, so the count belongs beside them. */}
 			{editable && isSplit && unassigned > 0 && (
 				<p className="mt-2 text-xs text-warning-text">
-					{unassigned} item{unassigned === 1 ? " needs" : "s need"} a job —
-					{parentLines
-						? " items without one aren't credited."
-						: " items without one aren't billed."}
+					{t(parentLines ? "lines.unassignedRefund" : "lines.unassigned", {
+						count: unassigned,
+					})}
 				</p>
 			)}
 
@@ -520,9 +682,11 @@ export default function PurchaseLineEditor({
 				// One string rather than interpolated fragments: it is a plain
 				// sentence, and split across nodes it is read out in pieces.
 				<p className="mt-2 text-xs text-warning-text">
-					{`Items plus tax don't add up to the ${money(paid)} ${copy.reconcileVerb} — ${money(
-						Math.abs(shortfall)
-					)} ${shortfall > 0 ? "short" : "over"}.`}
+					{t(shortfall > 0 ? "lines.short" : "lines.over", {
+						paid: money(paid),
+						verb: copy.reconcileVerb,
+						diff: money(Math.abs(shortfall)),
+					})}
 				</p>
 			)}
 

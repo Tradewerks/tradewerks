@@ -1,19 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import FullPopup from "../ui/FullPopup";
 import { useToast } from "../ui/useToast";
 import { useCreateSupplier, useUpdateSupplier } from "../../hooks/useSuppliers";
 import { SupplierConflictError, type CreateSupplierInput } from "../../api/suppliers";
 import type { Supplier } from "../../types/suppliers";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+import { INPUT, LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
 
 // Same primitives as CreateClient.tsx and the followups modals — the house form
 // pattern, kept identical rather than approximated so a supplier form doesn't
 // read as a different product than a client form.
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors disabled:opacity-60";
-const TEXTAREA =
-	"border border-border px-2.5 py-2 w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors resize-none disabled:opacity-60";
 const BTN_GHOST =
 	"inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border bg-transparent text-sm font-medium text-text-tertiary hover:text-text-primary hover:bg-surface hover:border-border-strong transition-colors whitespace-nowrap";
 const BTN_CONFIRM =
@@ -59,6 +59,7 @@ export default function SupplierFormModal({
 	editing,
 	onSaved,
 	initialName,
+	initialPhone,
 }: {
 	isOpen: boolean;
 	onClose: () => void;
@@ -67,6 +68,8 @@ export default function SupplierFormModal({
 	onSaved?: (supplier: Supplier) => void;
 	/** Seeds the name field on a fresh create — e.g. text a caller's own picker already typed. Ignored while editing. */
 	initialName?: string;
+	/** Seeds the phone field on a fresh create, like `initialName`. */
+	initialPhone?: string;
 }) {
 	const toast = useToast();
 	const createMutation = useCreateSupplier();
@@ -74,24 +77,32 @@ export default function SupplierFormModal({
 
 	const [form, setForm] = useState<FormState>(EMPTY_FORM);
 	const [formError, setFormError] = useState<string | null>(null);
+	const fid = useId();
+	const fieldErrors = useMemo(
+		(): FieldErrors => (form.name.trim() ? {} : { name: "Required" }),
+		[form.name]
+	);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
 
 	// Reseeds whenever the modal opens on a (possibly different) supplier —
 	// closing without saving must not leave a stale edit sitting in state for
 	// the next open.
 	useEffect(() => {
 		if (!isOpen) return;
-		setForm(editing ? toForm(editing) : { ...EMPTY_FORM, name: initialName ?? "" });
+		setForm(
+			editing
+				? toForm(editing)
+				: { ...EMPTY_FORM, name: initialName ?? "", phone: initialPhone ?? "" }
+		);
 		setFormError(null);
-	}, [isOpen, editing, initialName]);
+		resetErrors();
+	}, [isOpen, editing, initialName, initialPhone, resetErrors]);
 
 	const isSaving = createMutation.isPending || updateMutation.isPending;
 
 	const handleSave = async () => {
-		if (!form.name.trim()) {
-			setFormError("Name is required.");
-			return;
-		}
 		setFormError(null);
+		if (!attempt()) return;
 		const data: CreateSupplierInput = {
 			name: form.name,
 			account_number: form.account_number,
@@ -113,9 +124,7 @@ export default function SupplierFormModal({
 			const message =
 				e instanceof SupplierConflictError
 					? `${e.existing?.name ?? form.name.trim()} already exists. Merge into it instead of creating a duplicate.`
-					: e instanceof Error
-						? e.message
-						: "Failed to save supplier";
+					: errorMessage(e, "Failed to save supplier");
 			setFormError(message);
 		}
 	};
@@ -137,19 +146,30 @@ export default function SupplierFormModal({
 				</button>
 			</div>
 
-			<div className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-4 overflow-y-auto">
+			<div className="px-4 sm:px-5 pt-3 sm:pt-4 pb-4 space-y-2 lg:space-y-3 xl:space-y-4 overflow-y-auto">
 				{/* Name alone on its row: it's the only required field and the one
 				    the dedupe key is built from, so it gets the full width rather
 				    than sharing a row with optional metadata. */}
 				<div>
-					<label className={LABEL}>Name *</label>
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={errors.name}
+						required
+						className={LABEL}
+					>
+						Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						value={form.name}
 						onChange={(e) => setForm({ ...form, name: e.target.value })}
 						placeholder="e.g. Ferguson"
 						aria-label="Supplier name"
-						className={INPUT}
+						aria-invalid={!!errors.name}
+						aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+						className={`${INPUT} ${errors.name ? FIELD_INVALID : ""}`}
 						disabled={isSaving}
 						autoFocus
 					/>
@@ -220,7 +240,7 @@ export default function SupplierFormModal({
 			{/* Error sits with the action that caused it, not above the fields —
 			    the footer is where the eye already is when a save fails. */}
 			<div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-base flex-shrink-0">
-				{formError ? <p className="text-xs text-error-text">{formError}</p> : <span />}
+				<FormFooterError message={formError} />
 				<div className="flex items-center gap-2">
 					<button type="button" onClick={onClose} disabled={isSaving} className={BTN_GHOST}>
 						Cancel

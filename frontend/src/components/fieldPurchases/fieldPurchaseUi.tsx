@@ -152,6 +152,7 @@ export function ActionButton({
 	title,
 	className,
 	fullWidth,
+	"aria-describedby": describedBy,
 }: {
 	variant?: ButtonVariant;
 	icon?: ReactNode;
@@ -161,10 +162,12 @@ export function ActionButton({
 	title?: string;
 	className?: string;
 	fullWidth?: boolean;
+	"aria-describedby"?: string;
 }) {
 	return (
 		<button
 			type="button"
+			aria-describedby={describedBy}
 			onClick={onClick}
 			disabled={disabled}
 			title={title}

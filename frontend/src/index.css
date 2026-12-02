@@ -23,6 +23,12 @@
 	[role="button"][aria-disabled="true"] {
 		cursor: not-allowed;
 	}
+
+	/* Inline-block (the UA default) sits a textarea on a text baseline and leaves
+	   a ~6px strip under it — read as a bigger gap before the next field. */
+	textarea {
+		display: block;
+	}
 }
 
 :root {

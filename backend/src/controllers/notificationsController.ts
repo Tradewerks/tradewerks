@@ -33,8 +33,16 @@ interface CreateNotificationInput {
 	type:         NotificationType;
 	title:        string;
 	body:         string;
+	// Lets the app show title/body in the technician's language; title/body are the English fallback
+	vars?:        NotificationVars;
 	actionUrl?:   string;
 }
+
+// `variant` picks the copy; `keep_body` means body is someone's own words, shown as typed
+export type NotificationVars = Record<string, string | number | boolean | null | undefined> & {
+	variant?:   string;
+	keep_body?: boolean;
+};
 
 interface CreateDispatcherNotificationInput {
 	dispatcherId: 	string;
@@ -57,6 +65,7 @@ export const createNotification = async (input: CreateNotificationInput, organiz
 				type:          input.type,
 				title:         input.title,
 				body:          input.body,
+				vars:          input.vars,
 				action_url:    input.actionUrl ?? null,
 			},
 		});
@@ -143,6 +152,14 @@ export const DISPATCHER_NOTIFICATION_PERMISSIONS: Record<DispatcherNotificationT
 	tax_rate_changed: "manage_taxes",
 	qb_tax_code_needed: "manage_taxes",
 	timesheet_issue_reported: "view_timesheet",
+	customer_message_failed: "view_customer_comms",
+	sms_registration_update: "view_customer_comms",
+	customer_sms_reply: "view_customer_comms",
+	recurring_invoice_created: "view_invoices",
+	recurring_invoice_failed: "view_invoices",
+	recurring_plan_expiring: "view_recurring_plans",
+	qb_sync_failed: "edit_invoices",
+	qb_connection_lost: "manage_organization",
 };
 
 // Notify every dispatcher in the org who can see this type and hasn't muted it

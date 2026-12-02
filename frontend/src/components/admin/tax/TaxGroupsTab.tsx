@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Plus, Loader2, X, Check } from "lucide-react";
 import {
 	useTaxRates,
@@ -21,6 +21,10 @@ import {
 	groupsExplainer,
 	type TaxMode,
 } from "./taxSettingsCopy";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../../ui/forms/FormField";
+import { FormFooterError } from "../../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../../ui/forms/formErrors";
+import { errorMessage } from "../../../util/util";
 
 // ============================================================================
 // TAX GROUP FORM MODAL
@@ -44,7 +48,10 @@ function GroupFormModal({ mode, taxMode, initial, activeRates, isPending, error,
 	const [selectedRateIds, setSelectedRateIds] = useState<string[]>(
 		initial?.rates.map((r) => r.tax_rate.id) ?? []
 	);
-	const [nameErr, setNameErr] = useState<string | null>(null);
+	const fid = useId();
+	const formRef = useRef<HTMLFormElement>(null);
+	const fieldErrors = useMemo((): FieldErrors => (name.trim() ? {} : { name: "Required" }), [name]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors, () => formRef.current);
 
 	const combinedRate = activeRates
 		.filter((r) => selectedRateIds.includes(r.id))
@@ -58,10 +65,7 @@ function GroupFormModal({ mode, taxMode, initial, activeRates, isPending, error,
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
-		if (!name.trim()) {
-			setNameErr("Name is required.");
-			return;
-		}
+		if (!attempt()) return;
 		onSubmit({
 			name: name.trim(),
 			description: description.trim() || null,
@@ -91,19 +95,29 @@ function GroupFormModal({ mode, taxMode, initial, activeRates, isPending, error,
 						<X size={14} />
 					</button>
 				</div>
-				<form onSubmit={handleSubmit} className="px-5 py-5 space-y-4">
+				<form ref={formRef} onSubmit={handleSubmit} noValidate className="px-5 py-5 space-y-4">
 					{/* Name */}
 					<div>
-						<label className={labelBase}>Name <span className="text-error-text">*</span></label>
+						<FieldLabel
+							htmlFor={`${fid}-name`}
+							messageId={`${fid}-name-msg`}
+							error={errors.name}
+							required
+							className={labelBase}
+						>
+							Name
+						</FieldLabel>
 						<input
+							id={`${fid}-name`}
 							type="text"
 							value={name}
-							onChange={(e) => { setName(e.target.value); if (e.target.value.trim()) setNameErr(null); }}
-							className={`${inputBase} ${nameErr ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+							onChange={(e) => setName(e.target.value)}
+							aria-invalid={!!errors.name}
+							aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
+							className={`${inputBase} ${errors.name ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 							placeholder="e.g. Standard Rate"
 							autoFocus
 						/>
-						{nameErr && <p className="mt-1 text-xs text-error-text">{nameErr}</p>}
 					</div>
 
 					{/* Description */}
@@ -187,29 +201,26 @@ function GroupFormModal({ mode, taxMode, initial, activeRates, isPending, error,
 						<span className="text-xs text-text-secondary">{defaultCheckboxLabel(taxMode)}</span>
 					</label>
 
-					{error && (
-						<div className="rounded-md border border-error-border bg-error-bg px-3 py-2">
-							<p className="text-xs text-error-text">{error}</p>
+					<div className="flex items-center justify-between gap-3 pt-1">
+						<FormFooterError message={error} />
+						<div className="flex shrink-0 items-center gap-2">
+							<button
+								type="button"
+								onClick={onClose}
+								disabled={isPending}
+								className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised disabled:opacity-50"
+							>
+								Cancel
+							</button>
+							<button
+								type="submit"
+								disabled={isPending}
+								className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								{isPending && <Loader2 size={12} className="animate-spin" />}
+								{isPending ? "Saving…" : mode === "create" ? "Add Group" : "Save Changes"}
+							</button>
 						</div>
-					)}
-
-					<div className="flex items-center justify-end gap-2 pt-1">
-						<button
-							type="button"
-							onClick={onClose}
-							disabled={isPending}
-							className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-raised disabled:opacity-50"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={isPending}
-							className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-						>
-							{isPending && <Loader2 size={12} className="animate-spin" />}
-							{isPending ? "Saving…" : mode === "create" ? "Add Group" : "Save Changes"}
-						</button>
 					</div>
 				</form>
 			</div>
@@ -247,7 +258,7 @@ export default function TaxGroupsTab({ showInactive, mode, legacyRate }: TaxGrou
 			setShowAddModal(false);
 			showFeedback("success", "Tax group added.");
 		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : "Failed to create tax group.");
+			setMutationError(errorMessage(err, "Failed to create tax group."));
 		}
 	};
 
@@ -259,7 +270,7 @@ export default function TaxGroupsTab({ showInactive, mode, legacyRate }: TaxGrou
 			setEditingGroup(null);
 			showFeedback("success", "Tax group updated.");
 		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : "Failed to update tax group.");
+			setMutationError(errorMessage(err, "Failed to update tax group."));
 		}
 	};
 
@@ -270,9 +281,9 @@ export default function TaxGroupsTab({ showInactive, mode, legacyRate }: TaxGrou
 			setDeactivatingGroup(null);
 			showFeedback("success", "Tax group deactivated.");
 		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : "Failed to deactivate tax group.");
+			setMutationError(errorMessage(err, "Failed to deactivate tax group."));
 			setDeactivatingGroup(null);
-			showFeedback("error", err instanceof Error ? err.message : "Failed to deactivate.");
+			showFeedback("error", errorMessage(err, "Failed to deactivate."));
 		}
 	};
 

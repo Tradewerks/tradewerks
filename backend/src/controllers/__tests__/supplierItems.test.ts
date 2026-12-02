@@ -167,6 +167,35 @@ describe("upsertSupplierItem", () => {
 		expect(call.update.last_price).toBeUndefined();
 	});
 
+	it("upsert sets vendor_sku_key", async () => {
+		mockDb.supplier_item.upsert.mockResolvedValue(supplierItem());
+
+		await upsertSupplierItem({ ...input, vendor_sku: " ab-12 " }, ORG);
+
+		const call = mockDb.supplier_item.upsert.mock.calls[0][0];
+		expect(call.create.vendor_sku_key).toBe("AB12");
+		expect(call.update.vendor_sku_key).toBe("AB12");
+	});
+
+	it("clearing vendor_sku clears vendor_sku_key", async () => {
+		mockDb.supplier_item.upsert.mockResolvedValue(supplierItem());
+
+		await upsertSupplierItem({ ...input, vendor_sku: null }, ORG);
+
+		const call = mockDb.supplier_item.upsert.mock.calls[0][0];
+		expect(call.update.vendor_sku_key).toBeNull();
+		expect(call.create.vendor_sku_key).toBeNull();
+	});
+
+	it("leaves vendor_sku_key alone when vendor_sku isn't sent", async () => {
+		mockDb.supplier_item.upsert.mockResolvedValue(supplierItem());
+
+		await upsertSupplierItem({ ...input, vendor_sku: undefined }, ORG);
+
+		const call = mockDb.supplier_item.upsert.mock.calls[0][0];
+		expect("vendor_sku_key" in call.update).toBe(false);
+	});
+
 	it("404s for a supplier in another org", async () => {
 		mockDb.supplier.findFirst.mockResolvedValue(null);
 		const result = await upsertSupplierItem(input, OTHER_ORG);
@@ -223,6 +252,22 @@ describe("updateSupplierItem", () => {
 		const result = await updateSupplierItem("si-1", { contract_price: 500 }, OTHER_ORG);
 		expect(result.err).toContain("not found");
 		expect(mockDb.supplier_item.update).not.toHaveBeenCalled();
+	});
+
+	it("update writes vendor_sku_key alongside vendor_sku", async () => {
+		mockDb.supplier_item.findFirst.mockResolvedValue({
+			id: "si-1",
+			inventory_item_id: "item-1",
+		});
+		mockDb.supplier_item.update.mockResolvedValue(supplierItem());
+
+		await updateSupplierItem("si-1", { vendor_sku: "x.9/1" }, ORG);
+
+		expect(mockDb.supplier_item.update).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ vendor_sku: "x.9/1", vendor_sku_key: "X91" }),
+			}),
+		);
 	});
 
 	it("rejects a negative price", async () => {

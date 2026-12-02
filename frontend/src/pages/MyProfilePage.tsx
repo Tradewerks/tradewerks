@@ -11,9 +11,11 @@ import PreferencesCard from "../components/profile/PreferencesCard";
 import PermissionsCard from "../components/profile/PermissionsCard";
 import MFACard from "../components/mfa/MFACard"
 import UserActivityCard from "../components/profile/UserActivityCard";
+import TechnicianPhotoField from "../components/technicians/TechnicianPhotoField";
 import NotificationPreferenceCard from "../components/profile/NotificationPreferenceCard";
+import DeleteAccountCard from "../components/profile/DeleteAccountCard";
 
-type ProfileTab = "profile" | "security" | "preferences" | "permissions" | "activity";
+type ProfileTab = "profile" | "security" | "preferences" | "permissions" | "activity" | "account";
 
 const STORAGE_KEY = "myProfilePage_activeTab";
 
@@ -23,6 +25,7 @@ const TABS: { id: ProfileTab; label: string }[] = [
 	{ id: "preferences", label: "Preferences" },
 	{ id: "permissions", label: "Permissions" },
 	{ id: "activity", label: "Activity"},
+	{ id: "account", label: "Account" },
 ];
 
 export default function MyProfilePage() {
@@ -128,7 +131,13 @@ export default function MyProfilePage() {
 			</div>
 
 			{activeTab === "profile" && (
-				<div role="tabpanel" id="tabpanel-profile" aria-labelledby="tab-profile">
+				<div role="tabpanel" id="tabpanel-profile" aria-labelledby="tab-profile" className="space-y-6">
+					{isTech && user?.userId && (
+						<div className="rounded-lg border border-border-subtle bg-base px-5 py-5">
+							<p className="mb-3 text-xs font-medium text-text-tertiary">Photo</p>
+							<TechnicianPhotoField technicianId={user.userId} />
+						</div>
+					)}
 					<ProfileDetailsForm
 						initial={{
 							phone: record.phone ?? "",
@@ -161,6 +170,11 @@ export default function MyProfilePage() {
 			)}
 			{activeTab === "activity" && (
 				<UserActivityCard />
+			)}
+			{activeTab === "account" && (
+				<div role="tabpanel" id="tabpanel-account" aria-labelledby="tab-account">
+					<DeleteAccountCard />
+				</div>
 			)}
 		</div>
 	);

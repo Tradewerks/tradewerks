@@ -71,16 +71,14 @@ const dispatcher = {
 	permissions: ["view_jobs", "edit_jobs"],
 };
 
+// GET /:id is scoped in its query instead (assignedScope.test.ts).
 const routes = [
-	["get", "/:id", visits.getJobVisitById],
-	["put", "/:id", visits.updateJobVisit],
 	["post", "/:id/clock-in", clockInVisit],
 	["post", "/:id/clock-out", clockOutVisit],
 	["post", "/:id/start", visits.applyVisitTransition],
 	["post", "/:id/pause", visits.applyVisitTransition],
 	["post", "/:id/resume", visits.applyVisitTransition],
 	["post", "/:id/complete", visits.applyVisitTransition],
-	["post", "/:id/cancel", visits.cancelJobVisit],
 	["post", "/:id/delay", visits.applyVisitTransition],
 	["post", "/:id/parts-used", addPartsUsed],
 	["patch", "/:id/parts-used/:lineItemId", updatePartsUsedQty],
@@ -88,6 +86,21 @@ const routes = [
 ] as const;
 
 beforeEach(() => vi.clearAllMocks());
+
+// Dispatcher-only: a technician is refused by the permission gate before the assignment check.
+const dispatcherOnly = [
+	["put", "/:id", visits.updateJobVisit],
+	["post", "/:id/cancel", visits.cancelJobVisit],
+] as const;
+
+describe("job-visit routes — dispatcher-only writes", () => {
+	it.each(dispatcherOnly)("%s %s returns 403 for any tech", async (method, path, handler) => {
+		const r = await callRoute(jobVisitsRouter, method, path, { user: tech, params: { id: "v1" } });
+
+		expect(r.status).toBe(403);
+		expect(handler).not.toHaveBeenCalled();
+	});
+});
 
 describe("job-visit routes — technicians only act on visits they're assigned to", () => {
 	it.each(routes)(
@@ -161,7 +174,14 @@ describe("job-visit list routes — assignment filter", () => {
 		);
 	});
 
-	it.each([["view_jobs"], ["view_visits"]])(
+	it("still filters with view_visits, which only opens the Visits tab", async () => {
+		await call({ ...tech, permissions: [...tech.permissions, "view_visits"] });
+		expect(visits.getAllJobVisits).toHaveBeenCalledWith("org-1", {
+			techId: "tech-1",
+		});
+	});
+
+	it.each([["view_jobs"], ["view_all_jobs"]])(
 		"returns every visit with %s",
 		async (perm) => {
 			await call({
@@ -196,7 +216,7 @@ describe("job-visit routes — technicians only accept and clock for themselves"
 			body: { tech_id: "tech-2" },
 		});
 		expect(r.status).toBe(403);
-		expect(r.body.error.message).toBe("Technicians can only accept a visit for themselves");
+		expect(r.body.error.message).toBe("Technicians can only act as themselves.");
 		expect(visits.acceptJobVisit).not.toHaveBeenCalled();
 	});
 
@@ -213,8 +233,8 @@ describe("job-visit routes — technicians only accept and clock for themselves"
 	});
 
 	it.each([
-		["/:id/clock-in", clockInVisit, "Technicians can only clock themselves in"],
-		["/:id/clock-out", clockOutVisit, "Technicians can only clock themselves out"],
+		["/:id/clock-in", clockInVisit, "Technicians can only act as themselves."],
+		["/:id/clock-out", clockOutVisit, "Technicians can only act as themselves."],
 	] as const)("%s refuses a tech clocking a teammate", async (path, handler, message) => {
 		vi.mocked(techOnVisit).mockResolvedValueOnce(true);
 		const r = await callRoute(jobVisitsRouter, "post", path, {

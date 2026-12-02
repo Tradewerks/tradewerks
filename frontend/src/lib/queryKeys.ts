@@ -18,7 +18,50 @@ interface InventoryListOpts {
 	lowStock?: boolean;
 }
 
+// Detail stays `[root, id]` rather than `[root, "detail", id]`: that is the
+// shape the existing record hooks already read and write.
+const recordKeys = <R extends string>(root: R) => ({
+	all: [root] as const,
+	list: (opts?: Record<string, unknown>) =>
+		opts ? ([root, "list", opts] as const) : ([root, "list"] as const),
+	detail: (id: string) => [root, id] as const,
+});
+
 export const qk = {
+	search: {
+		all: ["search"] as const,
+		// Query text and types trail the root so `all` prefix-matches every search.
+		query: (q: string, types?: readonly string[]) => ["search", q, types ?? null] as const,
+	},
+	jobs: recordKeys("jobs"),
+	visits: {
+		all: ["jobVisits"] as const,
+		detail: (id: string) => ["jobVisits", id] as const,
+		list: () => ["jobVisits", "list"] as const,
+		assigned: (range?: { from?: string; to?: string }) =>
+			range
+				? (["jobVisits", "assigned", range] as const)
+				: (["jobVisits", "assigned"] as const),
+		// Own visits only (no claimable pool); under the assigned prefix so the tech
+		// socket's invalidation reaches it.
+		assignedOwn: (range?: { from?: string; to?: string }) =>
+			(["jobVisits", "assigned", { scope: "own", ...range }] as const),
+		assignedPast: (limit: number) => ["jobVisits", "assigned", { scope: "past", limit }] as const,
+	},
+	board: {
+		all: ["board"] as const,
+		// The range is the trailing segment so `all` still prefix-matches; the
+		// optional flag keeps the assign page's rail-bearing read a separate entry.
+		range: (from: string, to: string, opts?: { includeUnscheduled?: boolean }) =>
+			opts?.includeUnscheduled
+				? (["board", from, to, { includeUnscheduled: true }] as const)
+				: (["board", from, to] as const),
+	},
+	clients: recordKeys("clients"),
+	requests: recordKeys("requests"),
+	quotes: recordKeys("quotes"),
+	invoices: recordKeys("invoices"),
+	recurringPlans: recordKeys("recurringPlans"),
 	inventory: {
 		all: inventoryRoot,
 		list: (opts?: InventoryListOpts) =>
@@ -26,6 +69,10 @@ export const qk = {
 		detail: (id: string) => [...inventoryRoot, "detail", id] as const,
 		tags: [...inventoryRoot, "tags"] as const,
 		provisional: [...inventoryRoot, "provisional"] as const,
+		fieldValues: (field: "category" | "location") =>
+			[...inventoryRoot, "field-values", field] as const,
+		duplicateCheck: (opts: { name: string; sku: string; barcode: string; exclude_id?: string }) =>
+			[...inventoryRoot, "duplicate-check", opts] as const,
 		// Filters are SERVER-side (dismissed rows and the origin filter are both
 		// query params), so two filter sets are two result sets and must not
 		// share a cache entry. Trailing segments keep prefix invalidation working.
@@ -44,7 +91,11 @@ export const qk = {
 		// the queue together without touching the rest of the inventory tree.
 		reconcileLines: (key: { name?: string; foldedName?: string; itemId?: string }) =>
 			[...inventoryRoot, "reconcile", "lines", key] as const,
-		reconcileTargets: (opts: { q?: string; excludeId?: string }) =>
+		reconcileTargets: (opts: {
+			q?: string;
+			excludeId?: string;
+			excludeProvisional?: boolean;
+		}) =>
 			[...inventoryRoot, "reconcile", "targets", opts] as const,
 		// movements/valueHistory take an opts object for the same reason
 		// consumptionTrend does: the History tab's range control is a SERVER-side

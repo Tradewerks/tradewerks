@@ -1,8 +1,10 @@
 import z, { ZodError } from "zod";
-import type { technician_shift } from "../../generated/prisma/client.js";
+import type { Prisma, technician_shift } from "../../generated/prisma/client.js";
 import { getScopedDb, type UserContext } from "../lib/context.js";
+import { isClientMessage } from "../types/responses.js";
 import { localDateString, weekRangeIn, weekStartOf } from "../lib/dayRange.js";
 import { approveTimesheetSchema, editShiftSchema, PAID_BREAK_REASONS, reviewCorrectionSchema } from "../lib/validate/timesheets.js";
+import { recomputeVisitTotals } from "../lib/recomputeDocumentTotals.js";
 import { logActivity } from "../services/logger.js";
 import { deleteTimeActivity } from "../services/qb/qbTimeActivity.js";
 import { createNotification, notifyDispatchers } from "./notificationsController.js";
@@ -73,7 +75,7 @@ function toErr(err: unknown): { err: string } {
     if (err instanceof ZodError) {
         return { err: `Validation failed: ${err.issues.map((i) => i.message).join(", ")}` };
     }
-    if (err instanceof Error) return { err: err.message };
+    if (isClientMessage(err)) return { err: err.message };
     throw err;
 }
 
@@ -187,7 +189,7 @@ export async function deleteTimesheet (orgId: string, data: unknown, context?: U
     }
 }
 
-type Span = { start: Date; end: Date; label: string; sub: string };
+type Span = { start: Date; end: Date; label: string; sub: string; job_number?: string };
 type SegType = "job" | "drive" | "break" | "unassigned";
 type Segment = Span & { type: SegType; paid?: boolean };
 
@@ -302,6 +304,7 @@ export async function getTechnicianWeek (orgId: string, technicianId: string, da
         end: d.ended_at ?? now,
         label: d.visit ? `Drive to ${d.visit.job.job_number}` : "Drive back",
         sub: "",
+        job_number: d.visit?.job.job_number,
     }));
 
     const days = shifts.map((shift) => {
@@ -464,17 +467,7 @@ export async function editShift(
             }
 
             for (const visitId of visitIds) {
-                const visit = await tx.job_visit.findUnique({
-                    where: { id: visitId },
-                    include: { line_items: true },
-                });
-                if (!visit) continue;
-                const subtotal = visit.line_items.reduce((s, li) => s + Number(li.total), 0);
-                const tax = parseFloat((subtotal * Number(visit.tax_rate)).toFixed(2));
-                await tx.job_visit.update({
-                    where: { id: visitId },
-                    data: { subtotal, tax_amount: tax, total: parseFloat((subtotal + tax).toFixed(2)) },
-                });
+                await recomputeVisitTotals(visitId, orgId, tx as unknown as Prisma.TransactionClient);
             }
 
             const grossHours = hrs(start, end);
@@ -637,6 +630,7 @@ export async function acceptCorrection(orgId: string, correctionId: string, data
             type: "time_correction_accepted",
             title: `Time correction accepted · ${day}`,
             body: parsed.note ?? "Your suggested times were applied.",
+            vars: { day: result.shift.started_at.toISOString(), keep_body: !!parsed.note },
             actionUrl: `/technician/timesheet?week=${week}`,
         }, orgId);
 
@@ -689,6 +683,7 @@ export async function rejectCorrection(orgId: string, correctionId: string, data
             type: "time_correction_rejected",
             title: `Time correction rejected · ${day}`,
             body: parsed.note ?? "Dispatch kept the original times.",
+            vars: { day: correction.shift.started_at.toISOString(), keep_body: !!parsed.note },
             actionUrl: `/technician/timesheet?week=${week}`,
         }, orgId);
 

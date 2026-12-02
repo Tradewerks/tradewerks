@@ -1,10 +1,16 @@
-﻿import { useState, useEffect, useMemo } from "react";
+﻿import { useState, useEffect, useMemo, useId } from "react";
 import { X } from "lucide-react";
-import type { Vehicle, UpdateVehicleInput } from "../../types/vehicles";
+import { CreateVehicleSchema, type Vehicle, type UpdateVehicleInput } from "../../types/vehicles";
 import { useUpdateVehicleMutation } from "../../hooks/useVehicles";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FIELD_INVALID, FieldLabel, describedBy } from "../ui/forms/FormField";
+import { useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 import AddressForm from "../ui/AddressForm";
 import type { GeocodeResult } from "../../types/location";
+import { INPUT, LABEL, TEXTAREA as BASE_TEXTAREA } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface EditVehicleProps {
 	isOpen: boolean;
@@ -12,12 +18,11 @@ interface EditVehicleProps {
 	vehicle: Vehicle;
 }
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+const TEXTAREA = `${BASE_TEXTAREA} h-16`;
 const DIVIDER_LABEL = "flex items-center gap-2 my-1";
 
 export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehicleProps) {
+	const fid = useId();
 	const [name, setName] = useState(vehicle.name);
 	const [type, setType] = useState(vehicle.type);
 	const [licensePlate, setLicensePlate] = useState(vehicle.license_plate ?? "");
@@ -29,9 +34,45 @@ export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehiclePro
 	const [notes, setNotes] = useState(vehicle.notes ?? "");
 	const [odometer, setOdometer] = useState(vehicle.current_odometer_mi?.toString() ?? "");
 	const [geoData, setGeoData] = useState<GeocodeResult>();
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	const updateMutation = useUpdateVehicleMutation();
 	const isLoading = updateMutation.isPending;
+
+	const input = useMemo<UpdateVehicleInput>(
+		() => ({
+			name: name.trim(),
+			type: type.trim(),
+			license_plate: licensePlate.trim(),
+			year: year ? parseInt(year, 10) : null,
+			make: make.trim() || null,
+			model: model.trim() || null,
+			color: color.trim() || null,
+			status,
+			notes: notes.trim() || null,
+			current_odometer_mi: odometer ? parseInt(odometer, 10) : null,
+			stored_at: geoData?.address ?? null,
+			stored_at_coords: geoData?.coords ?? null,
+		}),
+		[
+			name,
+			type,
+			licensePlate,
+			year,
+			make,
+			model,
+			color,
+			status,
+			notes,
+			odometer,
+			geoData,
+		]
+	);
+	const fieldErrors = useMemo(() => {
+		const parsed = CreateVehicleSchema.safeParse(input);
+		return parsed.success ? {} : zodFieldErrors(parsed.error);
+	}, [input]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
 
 	useEffect(() => {
 		if (isOpen) {
@@ -47,33 +88,27 @@ export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehiclePro
 			setOdometer(vehicle.current_odometer_mi?.toString() ?? "");
 			setGeoData(
 				vehicle.stored_at && vehicle.stored_at_coords
-					? { address: vehicle.stored_at, coords: vehicle.stored_at_coords }
-					: undefined,
+					? {
+							address: vehicle.stored_at,
+							coords: vehicle.stored_at_coords,
+						}
+					: undefined
 			);
+			setSubmitError(null);
+			resetErrors();
 		}
-	}, [isOpen, vehicle]);
+	}, [isOpen, vehicle, resetErrors]);
 
 	const handleSubmit = async () => {
 		if (isLoading) return;
-		const input: UpdateVehicleInput = {
-			name: name.trim(),
-			type: type.trim(),
-			license_plate: licensePlate.trim(),
-			year: year ? parseInt(year, 10) : null,
-			make: make.trim() || null,
-			model: model.trim() || null,
-			color: color.trim() || null,
-			status,
-			notes: notes.trim() || null,
-			current_odometer_mi: odometer ? parseInt(odometer, 10) : null,
-			stored_at: geoData?.address ?? null,
-			stored_at_coords: geoData?.coords ?? null,
-		};
+		if (!attempt()) return;
+		setSubmitError(null);
 		try {
 			await updateMutation.mutateAsync({ id: vehicle.id, data: input });
 			onClose();
 		} catch (err) {
 			console.error("Failed to update vehicle:", err);
+			setSubmitError(errorMessage(err, "Couldn't save the vehicle. Try again."));
 		}
 	};
 
@@ -82,48 +117,75 @@ export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehiclePro
 	};
 	const handleClearAddress = () => setGeoData(undefined);
 
-	const isFormValid = useMemo(
-		() => !!(name.trim() && type.trim() && licensePlate.trim()),
-		[name, type, licensePlate]
-	);
+	const controlProps = (key: string, base = INPUT) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!errors[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, errors[key]),
+		className: `${base} ${errors[key] ? FIELD_INVALID : ""}`,
+	});
+	const labelProps = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: errors[key],
+		className: LABEL,
+	});
 
-	const formContent = useMemo(
-		() => (
-			<div className="space-y-3 min-w-0">
+	return (
+		<FormWizardContainer
+			title="Edit Vehicle"
+			steps={[]}
+			currentStep={1}
+			visitedSteps={new Set([1])}
+			isLoading={isLoading}
+			isOpen={isOpen}
+			onClose={onClose}
+			onSubmit={handleSubmit}
+			submitLabel="Save Changes"
+			isEditMode
+		>
+			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
+				<FormErrorBanner message={submitError} />
 				<div>
-					<label className={LABEL}>Name *</label>
+					<FieldLabel {...labelProps("name")} required>
+						Name
+					</FieldLabel>
 					<input
 						type="text"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...controlProps("name")}
 					/>
 				</div>
 
 				<div className="grid grid-cols-2 gap-2">
-					<div>
-						<label className={LABEL}>Type *</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("type")} required>
+							Type
+						</FieldLabel>
 						<input
 							type="text"
 							value={type}
 							onChange={(e) => setType(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("type")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>
-							License Plate / ID *
-						</label>
+					<div className="min-w-0">
+						<FieldLabel
+							{...labelProps("license_plate")}
+							required
+						>
+							License Plate / ID
+						</FieldLabel>
 						<input
 							type="text"
 							value={licensePlate}
 							onChange={(e) =>
 								setLicensePlate(e.target.value)
 							}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("license_plate")}
 						/>
 					</div>
 				</div>
@@ -137,91 +199,99 @@ export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehiclePro
 				</div>
 
 				<div className="grid grid-cols-4 gap-2">
-					<div>
-						<label className={LABEL}>Year</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("year")}>
+							Year
+						</FieldLabel>
 						<input
 							type="number"
 							value={year}
 							onChange={(e) => setYear(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("year")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Make</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("make")}>
+							Make
+						</FieldLabel>
 						<input
 							type="text"
 							value={make}
 							onChange={(e) => setMake(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("make")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Model</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("model")}>
+							Model
+						</FieldLabel>
 						<input
 							type="text"
 							value={model}
 							onChange={(e) => setModel(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("model")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Miles</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("current_odometer_mi")}>
+							Miles
+						</FieldLabel>
 						<input
 							type="number"
 							placeholder="50000"
 							value={odometer}
-							onChange={(e) => setOdometer(e.target.value)}
-							className={INPUT}
+							onChange={(e) =>
+								setOdometer(e.target.value)
+							}
 							disabled={isLoading}
+							{...controlProps("current_odometer_mi")}
 						/>
 					</div>
 				</div>
 
 				<div className="grid grid-cols-2 gap-2">
-					<div>
-						<label className={LABEL}>Color</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("color")}>
+							Color
+						</FieldLabel>
 						<input
 							type="text"
 							value={color}
 							onChange={(e) => setColor(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("color")}
 						/>
 					</div>
 					<div>
 						<label className={LABEL}>Status</label>
-						<select
+						<Dropdown
 							value={status}
-							onChange={(e) =>
-								setStatus(
-									e.target.value as
+							onChange={(v) => setStatus(
+									v as
 										| "active"
 										| "inactive"
-								)
-							}
-							className={INPUT}
+								)}
 							disabled={isLoading}
-						>
-							<option value="active">Active</option>
-							<option value="inactive">Inactive</option>
-						</select>
+							entries={
+								<>
+									<option value="active">Active</option>
+									<option value="inactive">Inactive</option>
+								</>
+							}
+						/>
 					</div>
 				</div>
 
-				<div
-					className="relative min-w-0"
-					style={{ zIndex: 50 }}
-				>
-					<label className={LABEL}>Stored at</label>
+				<div className="relative min-w-0" style={{ zIndex: 50 }}>
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`} className={LABEL}>Stored at</FieldLabel>
 					<div className="relative">
 						<AddressForm
+							id={`${fid}-address`}
 							mode={geoData ? "edit" : "create"}
-							originalValue={
-								geoData?.address || ""
-							}
+							originalValue={geoData?.address || ""}
 							originalCoords={geoData?.coords}
 							dropdownPosition="above"
 							handleChange={handleChangeAddress}
@@ -240,34 +310,15 @@ export default function EditVehicle({ isOpen, onClose, vehicle }: EditVehiclePro
 					</div>
 				</div>
 				<div>
-					<label className={LABEL}>Notes</label>
+					<FieldLabel {...labelProps("notes")}>Notes</FieldLabel>
 					<textarea
 						value={notes}
 						onChange={(e) => setNotes(e.target.value)}
 						disabled={isLoading}
-						className="border border-border px-2.5 py-1.5 w-full h-16 rounded bg-base text-primary text-sm resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+						{...controlProps("notes", TEXTAREA)}
 					/>
 				</div>
 			</div>
-		),
-		[name, type, licensePlate, year, make, model, color, status, notes, odometer, isLoading, geoData,]
-	);
-
-	return (
-		<FormWizardContainer
-			title="Edit Vehicle"
-			steps={[]}
-			currentStep={1}
-			visitedSteps={new Set([1])}
-			isLoading={isLoading}
-			isOpen={isOpen}
-			onClose={onClose}
-			onSubmit={handleSubmit}
-			canGoNext={isFormValid}
-			submitLabel="Save Changes"
-			isEditMode
-		>
-			{formContent}
 		</FormWizardContainer>
 	);
 }

@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { isAxiosError } from "axios";
 import { Link } from "react-router-dom";
 import {
 	AlertTriangle,
@@ -36,9 +37,18 @@ import { reconcileHref } from "../reconcile/reconcileFilters";
 import { usePermission } from "../../hooks/usePermission";
 import { useAssignLineJob, useCaptureLocation, useLinkSupplier } from "../../hooks/useFieldPurchases";
 import { useSuppliers } from "../../hooks/useSuppliers";
-import { normalizeSupplierName } from "../../lib/suppliers";
-import FilterableSelect, { type FilterableOption } from "../ui/forms/FilterableSelect";
+import {
+	cleanReceiptVendorName,
+	normalizePhone,
+	normalizeSupplierName,
+	supplierNameMatches,
+} from "../../lib/suppliers";
+import FilterableSelect, {
+	type FilterableOption,
+	type FilterableSelectHandle,
+} from "../ui/forms/FilterableSelect";
 import SupplierFormModal from "../suppliers/SupplierFormModal";
+import { MatchSourceTag } from "./MatchSourceTag";
 import { OcrCheckSummary } from "./OcrCheckSummary";
 import { OcrFieldChip } from "./OcrFieldChip";
 import { OcrLineMark } from "./OcrLineMark";
@@ -216,9 +226,18 @@ export default function PurchaseReviewPanel({
 	const pushToQB = usePushFieldPurchaseToQBMutation();
 	const linkSupplier = useLinkSupplier();
 	const { data: suppliersData } = useSuppliers();
-	const [supplierQuery, setSupplierQuery] = useState("");
+	// null = untouched, so the search follows the receipt's vendor name once the
+	// purchase has loaded; any edit (even to "") is the dispatcher's own.
+	const [supplierEdit, setSupplierEdit] = useState<string | null>(null);
+	// Set when the server refused an approve for want of a supplier, so the reason
+	// shows even if this panel believed one was linked (unlinked elsewhere).
+	const [serverSupplierRequired, setServerSupplierRequired] = useState(false);
 	const [isLinkingSupplier, setIsLinkingSupplier] = useState(false);
 	const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
+	// Bumped by the approve-blocked reason, so it takes the dispatcher to the picker.
+	const [supplierFocusTick, setSupplierFocusTick] = useState(0);
+	const supplierSectionRef = useRef<HTMLDivElement>(null);
+	const supplierSelectRef = useRef<FilterableSelectHandle>(null);
 	const toast = useToast();
 	const [note, setNote] = useState("");
 	// Collapsed by default so the receipt keeps the height, but it opens in place
@@ -268,7 +287,8 @@ export default function PurchaseReviewPanel({
 		setNote("");
 		setNoteOpen(false);
 		setArmedApprove(false);
-		setSupplierQuery("");
+		setSupplierEdit(null);
+		setServerSupplierRequired(false);
 		setIsLinkingSupplier(false);
 	}, [purchaseId]);
 
@@ -290,6 +310,14 @@ export default function PurchaseReviewPanel({
 	}
 
 	const p = data?.purchase;
+	// The receipt's vendor line carries a store number ("FERGUSON #418") that no
+	// supplier name has; searching it raw offered only a duplicate to create.
+	const supplierQuery = supplierEdit ?? cleanReceiptVendorName(p?.vendor_name ?? "");
+	const setSupplierQuery = setSupplierEdit;
+	// Mirrors the server rule: a purchase cannot be approved without a supplier.
+	// Refunds, rejections and the second sign-off are not gated.
+	const needsSupplier = !!p && p.kind === "purchase" && !p.supplier_id;
+	const showSupplierReason = needsSupplier || serverSupplierRequired;
 	const awaitingPreauth = p?.status === "pending_preauth";
 	const awaitingReview = p?.status === "pending_review";
 	const awaitingSignoff = p?.status === "pending_second_signoff";
@@ -316,21 +344,61 @@ export default function PurchaseReviewPanel({
 		if (!key) return undefined;
 		return suppliersData?.find((s) => normalizeSupplierName(s.name) === key);
 	}, [suppliersData, supplierQuery]);
+	// Suppliers already holding the receipt's phone. Shown whatever the name says, and
+	// the phone is not copied into a new supplier: two sharing one stops scans resolving either.
+	const phoneMatchIds = useMemo(() => {
+		const digits = normalizePhone(p?.vendor_phone);
+		if (!digits) return new Set<string>();
+		return new Set(
+			(suppliersData ?? []).filter((s) => normalizePhone(s.phone) === digits).map((s) => s.id),
+		);
+	}, [suppliersData, p?.vendor_phone]);
 	const supplierOptions = useMemo<FilterableOption[]>(() => {
-		const q = supplierQuery.trim().toLowerCase();
+		const rank = (id: string) =>
+			(id === supplierExactMatch?.id ? 2 : 0) + (phoneMatchIds.has(id) ? 1 : 0);
 		const base = (suppliersData ?? [])
-			.filter((s) => !q || s.name.toLowerCase().includes(q))
-			.map((s) => ({ id: s.id, label: s.name, sublabel: s.account_number ?? undefined }));
+			// The exact-name match is kept and led even when its raw text differs from
+			// the query ("Ferguson Enterprises, Inc." vs "Ferguson Enterprises").
+			.filter(
+				(s) =>
+					s.id === supplierExactMatch?.id ||
+					phoneMatchIds.has(s.id) ||
+					supplierNameMatches(s.name, supplierQuery),
+			)
+			.sort((a, b) => rank(b.id) - rank(a.id))
+			.map((s) => ({
+				id: s.id,
+				label: s.name,
+				sublabel: phoneMatchIds.has(s.id)
+					? "Phone matches the receipt"
+					: (s.account_number ?? undefined),
+			}));
 		if (supplierQuery.trim() && !supplierExactMatch) {
-			return [{ id: "__create_supplier__", label: `+ Create supplier "${supplierQuery.trim()}"` }, ...base];
+			const create = {
+				id: "__create_supplier__",
+				label: `+ Create supplier "${supplierQuery.trim()}"`,
+			};
+			// Led only when nothing matches: above a likely match it reads as the
+			// answer, and a second supplier splits that vendor's price history.
+			return base.length > 0 ? [...base, create] : [create, ...base];
 		}
 		return base;
-	}, [suppliersData, supplierQuery, supplierExactMatch]);
+	}, [suppliersData, supplierQuery, supplierExactMatch, phoneMatchIds]);
+
+	useEffect(() => {
+		if (supplierFocusTick === 0) return;
+		supplierSectionRef.current?.scrollIntoView?.({ block: "center" });
+		// Opened outright: Chromium's focus event alone did not reliably show the list.
+		supplierSelectRef.current?.open();
+	}, [supplierFocusTick]);
 
 	function linkSupplierById(purchaseId: string, supplierId: string) {
 		linkSupplier.mutate(
 			{ id: purchaseId, supplierId },
-			{ onError: (err) => toast.error(errorMessage(err, "Failed to link that supplier")) },
+			{
+				onSuccess: () => setServerSupplierRequired(false),
+				onError: (err) => toast.error(errorMessage(err, "Failed to link that supplier")),
+			},
 		);
 	}
 
@@ -352,6 +420,9 @@ export default function PurchaseReviewPanel({
 			toast.success(typeof success === "function" ? success(result) : success);
 			if (advance) onDecided();
 		} catch (err) {
+			if (isAxiosError(err) && err.response?.data?.error?.code === "SUPPLIER_REQUIRED") {
+				setServerSupplierRequired(true);
+			}
 			toast.error(errorMessage(err, failure));
 		}
 	}
@@ -364,6 +435,7 @@ export default function PurchaseReviewPanel({
 
 	async function act(decision: "approve" | "query" | "reject") {
 		if (!p) return;
+		if (decision === "approve" && needsSupplier) return;
 		await decideWith(
 			review.mutateAsync({ id: p.id, decision, note: note.trim() || null }),
 			decision === "approve"
@@ -435,7 +507,7 @@ export default function PurchaseReviewPanel({
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [awaitingReview, armedApprove, receiptFull, note, p?.id]);
+	}, [awaitingReview, armedApprove, receiptFull, note, p?.id, needsSupplier]);
 
 	if (!purchaseId) {
 		return (
@@ -720,6 +792,12 @@ export default function PurchaseReviewPanel({
 															    lines as it needs and the marks follow its last word. */}
 															<span className="break-words">
 																{l.description}{" "}
+																{/* No code line to sit on: a hand pick on an uncoded line. */}
+																{!l.product_code && l.match_source && (
+																	<>
+																		<MatchSourceTag source={l.match_source} showDeclined />{" "}
+																	</>
+																)}
 																{lineCutoff != null &&
 																	l.ocr_confidence != null &&
 																	Number(l.ocr_confidence) < lineCutoff && (
@@ -734,6 +812,16 @@ export default function PurchaseReviewPanel({
 																	</span>
 																)}
 															</span>
+															{/* The tag rides the code it is about, so it sits in one
+															    place whatever the description's length. */}
+															{l.product_code && (
+																<span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+																	<span className="min-w-0 break-all font-mono text-xs text-text-tertiary">
+																		{l.product_code}
+																	</span>
+																	<MatchSourceTag source={l.match_source} showDeclined />
+																</span>
+															)}
 														</td>
 														<td className="px-2 py-1.5 text-right tabular-nums text-text-secondary">
 															{Number(l.quantity)}
@@ -759,6 +847,70 @@ export default function PurchaseReviewPanel({
 										Unmapped lines carry no inventory effect — that is a valid outcome, not an error.
 									</p>
 									<ReconcileFooter purchase={p} />
+
+									{p.kind === "purchase" && awaitingReview && (
+										<>
+											<SectionBar>Supplier</SectionBar>
+											<div ref={supplierSectionRef} className="border-b border-border px-4 py-3">
+												{p.supplier_id && !isLinkingSupplier ? (
+													<div className="flex items-center justify-between gap-2 text-sm">
+														<span className="min-w-0 break-words text-text-primary">
+															{p.supplier?.name ?? "Linked supplier"}
+														</span>
+														<ActionButton variant="ghost" onClick={() => setIsLinkingSupplier(true)}>
+															Change
+														</ActionButton>
+													</div>
+												) : (
+													<div className="flex flex-wrap items-center gap-2">
+														<div className="min-w-0 flex-1 basis-56">
+															<FilterableSelect
+																ref={supplierSelectRef}
+																placeholder="Search suppliers…"
+																ariaLabel="Link supplier"
+																value={supplierQuery}
+																onChange={setSupplierQuery}
+																options={supplierOptions}
+																preFiltered
+																disabled={linkSupplier.isPending}
+																onSelect={(opt) => {
+																	if (opt.id === "__create_supplier__") {
+																		setIsSupplierModalOpen(true);
+																		return;
+																	}
+																	setSupplierEdit(null);
+																	setIsLinkingSupplier(false);
+																	linkSupplierById(p.id, opt.id);
+																}}
+															/>
+														</div>
+														{supplierExactMatch && (
+															<ActionButton
+																variant="secondary"
+																disabled={linkSupplier.isPending}
+																onClick={() => {
+																	setSupplierEdit(null);
+																	setIsLinkingSupplier(false);
+																	linkSupplierById(p.id, supplierExactMatch.id);
+																}}
+															>
+																Link {supplierExactMatch.name}
+															</ActionButton>
+														)}
+														{p.supplier_id && (
+															<button
+																type="button"
+																onClick={() => setIsLinkingSupplier(false)}
+																className="shrink-0 text-xs text-text-muted hover:text-text-secondary"
+															>
+																Cancel
+															</button>
+														)}
+													</div>
+												)}
+											</div>
+										</>
+									)}
 									</>
 								)}
 
@@ -988,6 +1140,23 @@ export default function PurchaseReviewPanel({
 							requiredFor={awaitingReview ? "send back or reject" : undefined}
 						/>
 					</div>
+					{showSupplierReason && awaitingReview && (
+						<p
+							id="supplier-required-reason"
+							className="text-xs font-medium text-warning-text short:basis-full"
+						>
+							<button
+								type="button"
+								onClick={() => {
+									setIsLinkingSupplier(true);
+									setSupplierFocusTick((t) => t + 1);
+								}}
+								className="rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+							>
+								Link a supplier to approve
+							</button>
+						</p>
+					)}
 					{armedApprove && awaitingReview && (
 						<p role="status" className="text-xs font-medium text-warning-text short:basis-full">
 							Press A again to approve — that records the stock and confirms the
@@ -1023,7 +1192,8 @@ export default function PurchaseReviewPanel({
 								icon={<Check aria-hidden size={14} />}
 								// Carries the helper line below, which short screens hide.
 								title="Approve (a, twice). Approving records the stock that came in. The reimbursement itself is still entered by hand in QuickBooks."
-								disabled={review.isPending}
+								disabled={review.isPending || needsSupplier}
+								aria-describedby={showSupplierReason ? "supplier-required-reason" : undefined}
 								onClick={() => void act("approve")}
 							>
 								Approve
@@ -1066,6 +1236,7 @@ export default function PurchaseReviewPanel({
 				onClose={() => setIsSupplierModalOpen(false)}
 				editing={null}
 				initialName={supplierQuery}
+				initialPhone={phoneMatchIds.size === 0 ? (p.vendor_phone ?? undefined) : undefined}
 				onSaved={(saved) => {
 					setSupplierQuery("");
 					setIsSupplierModalOpen(false);

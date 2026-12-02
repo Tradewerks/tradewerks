@@ -1,6 +1,23 @@
-﻿import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useRef, useId } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ZodError } from "zod";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import {
+	zodFieldErrors,
+	focusFirstInvalid,
+	NO_FIELD_ERRORS,
+	type FieldErrors,
+} from "../ui/forms/formErrors";
+import { lineItemErrors } from "../ui/forms/lineItemErrors";
+import { timeConstraintErrors } from "../ui/forms/timeConstraintErrors";
+import { LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
+import { errorMessage } from "../../util/util";
+import {
+	ruleTimeErrors,
+	scheduleErrors,
+	stepForRecurringPlanErrors,
+} from "./recurringPlanErrorStep";
 import {
 	CreateRecurringPlanSchema,
 	type CreateRecurringPlanInput,
@@ -12,10 +29,12 @@ import {
 	type LineItemType,
 	type BaseLineItem,
 	type LineItemDisposition,
-	PriorityValues,
 	type Priority,
 } from "../../types/common";
-import { useAllClientsQuery } from "../../hooks/useClients";
+import { useClientFilterSearch, useClientNames } from "../../hooks/useClients";
+import ClientPicker from "../clients/ClientPicker";
+import { useActiveTechniciansQuery } from "../../hooks/useTechnicians";
+import { useAuthStore } from "../../auth/authStore";
 import {
 	useCreateRecurringPlanMutation,
 	useDebouncedRecurringTaxEstimate,
@@ -29,7 +48,6 @@ import {
 import { getDraft } from "../../api/drafts";
 import type { DraftSummary } from "../../types/drafts";
 import type { GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import LineItemsSection from "../ui/forms/LineItemsSection";
 import RecurringTaxEstimate from "./RecurringTaxEstimate";
@@ -50,8 +68,8 @@ import { useAutoTaxMode } from "../../hooks/useAutoTaxMode";
 import {
 	TemplateSearch,
 	type TemplateSearchResult,
-	type TemplateSearchClient,
 } from "../ui/forms/TemplateSearch";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 
@@ -68,15 +86,8 @@ interface CreateRecurringPlanProps {
 	setIsModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
-const PRIORITY_ENTRIES = (
-	<>
-		{PriorityValues.map((v) => (
-			<option key={v} value={v}>
-				{v.charAt(0).toUpperCase() + v.slice(1)}
-			</option>
-		))}
-	</>
-);
+// Step 5 (Finalize) has no required inputs of its own.
+const VALIDATED_STEPS = [1, 2, 3, 4] as const satisfies readonly Step[];
 
 const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPlanProps) => {
 	const navigate = useNavigate();
@@ -88,7 +99,9 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 	const [geoData, setGeoData] = useState<GeocodeResult>();
 	const [isLoading, setIsLoading] = useState(false);
 	const [errors, setErrors] = useState<ZodError | null>(null);
-	const [timezone] = useState<string>("America/Chicago");
+	const [submitError, setSubmitError] = useState<string | null>(null);
+	const fid = useId();
+	const [defaultTechnicianId, setDefaultTechnicianId] = useState("");
 
 	const [scheduleState, setScheduleState] = useState<{
 		startDate: Date;
@@ -126,7 +139,8 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 	const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
 	const [isDirty, setIsDirty] = useState(false);
 
-	const { data: clients } = useAllClientsQuery();
+	const { data: technicians } = useActiveTechniciansQuery();
+	const orgTimezone = useAuthStore((s) => s.user?.orgTimezone);
 	const createMutation = useCreateRecurringPlanMutation();
 	const { data: drafts = [] } = useDraftsByTypeQuery("recurring_plan");
 	const createDraftMutation = useCreateDraftMutation();
@@ -203,112 +217,67 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		reset: resetWizard,
 	} = useStepWizard<Step>({ totalSteps: 5 as Step, initialStep: 1 as Step });
 
-	const validateStep1 = useCallback(
-		(): boolean =>
-			!!(
-				name.trim() &&
-				clientId.trim() &&
-				description.trim() &&
-				geoData?.address &&
-				priority
-			),
-		[name, clientId, description, geoData, priority]
+	const step1Errors = useMemo((): FieldErrors => {
+		const out: FieldErrors = {};
+		if (!name.trim()) out.name = "Required";
+		if (!clientId.trim()) out.client_id = "Required";
+		if (!priority) out.priority = "Required";
+		if (!description.trim()) out.description = "Required";
+		if (!geoData?.address) out.address = "Required";
+		return out;
+	}, [name, clientId, priority, description, geoData]);
+	const step2Errors = useMemo(() => scheduleErrors(scheduleState), [scheduleState]);
+	const step3Errors = useMemo(
+		() => timeConstraintErrors(timeConstraintsState),
+		[timeConstraintsState]
 	);
-
-	const validateStep2 = useCallback((): boolean => {
-		if (!scheduleState) return false;
-		if (
-			scheduleState.frequency === "weekly" &&
-			scheduleState.selectedWeekdays.length === 0
-		)
-			return false;
-		if (scheduleState.frequency === "monthly" && scheduleState.monthDay === "")
-			return false;
-		if (
-			scheduleState.frequency === "yearly" &&
-			(scheduleState.month === "" || scheduleState.monthDay === "")
-		)
-			return false;
-		return scheduleState.generationWindow > 0 && scheduleState.minAdvance >= 0;
-	}, [scheduleState]);
-
-	const validateStep3 = useCallback((): boolean => {
-		if (!timeConstraintsState) return true;
-		const arrivalOk =
-			timeConstraintsState.arrivalConstraint === "anytime" ||
-			(timeConstraintsState.arrivalConstraint === "at" &&
-				!!timeConstraintsState.arrivalTime) ||
-			(timeConstraintsState.arrivalConstraint === "between" &&
-				!!timeConstraintsState.arrivalWindowStart &&
-				!!timeConstraintsState.arrivalWindowEnd) ||
-			(timeConstraintsState.arrivalConstraint === "by" &&
-				!!timeConstraintsState.arrivalWindowEnd);
-		const finishOk =
-			timeConstraintsState.finishConstraint === "when_done" ||
-			((timeConstraintsState.finishConstraint === "at" ||
-				timeConstraintsState.finishConstraint === "by") &&
-				!!timeConstraintsState.finishTime);
-		const windowOrderOk =
-			timeConstraintsState.arrivalConstraint !== "between" ||
-			!timeConstraintsState.arrivalWindowStart ||
-			!timeConstraintsState.arrivalWindowEnd ||
-			timeConstraintsState.arrivalWindowEnd.getTime() >
-				timeConstraintsState.arrivalWindowStart.getTime();
-		return arrivalOk && finishOk && windowOrderOk;
-	}, [timeConstraintsState]);
-
-	const validateStep4 = useCallback((): boolean => {
-		const meaningful = activeLineItems.filter((item) => {
-			const hasText =
-				item.name.trim() !== "" || (item.description?.trim() ?? "") !== "";
-			const hasNumbers = Number(item.unit_price) > 0;
-			const hasType = (item.item_type?.trim?.() ?? "") !== "";
-			return hasText || hasNumbers || hasType;
-		});
-		if (meaningful.length === 0) return true;
-		return meaningful.every(
-			(item) =>
-				item.name.trim() &&
-				Number(item.quantity) > 0 &&
-				Number(item.unit_price) >= 0
-		);
-	}, [activeLineItems]);
-
-	const isStepValid = useCallback(
-		(step: Step): boolean => {
+	const step4Errors = useMemo(() => lineItemErrors(activeLineItems), [activeLineItems]);
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors => {
 			switch (step) {
 				case 1:
-					return validateStep1();
+					return step1Errors;
 				case 2:
-					return validateStep2();
+					return step2Errors;
 				case 3:
-					return validateStep3();
+					return step3Errors;
 				case 4:
-					return validateStep4();
+					return step4Errors;
 				default:
-					return true;
+					return NO_FIELD_ERRORS;
 			}
 		},
-		[validateStep1, validateStep2, validateStep3, validateStep4]
+		[step1Errors, step2Errors, step3Errors, step4Errors]
 	);
 
-	const canGoNext = isStepValid(currentStep);
-
-	const canGoToStep = useCallback(
-		(step: Step): boolean => {
-			if (step === currentStep) return true;
-			if (visitedSteps.has(step)) return true;
-			if (step === currentStep + 1 && isStepValid(currentStep)) return true;
-			return false;
-		},
-		[currentStep, visitedSteps, isStepValid]
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext,
+		goToStep,
+	});
+	const fe = useMemo(() => ({ ...zodFieldErrors(errors), ...shownErrors }), [errors, shownErrors]);
+	const timeErrors = useMemo(
+		() => ({ ...ruleTimeErrors(zodFieldErrors(errors)), ...shownErrors }),
+		[errors, shownErrors]
 	);
 
 	const resetForm = useCallback(() => {
 		resetWizard();
+		resetValidation();
 		setName("");
 		setDescription("");
 		setClientId("");
+		setDefaultTechnicianId("");
 		setPriority("Medium");
 		setGeoData(undefined);
 		setScheduleState({
@@ -328,11 +297,12 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		setBillingConfig(defaultBillingConfigState);
 		resetLineItems();
 		setErrors(null);
+		setSubmitError(null);
 		setIsDraftPanelOpen(false);
 		setSourceClientFilter("");
 		setCurrentDraftId(null);
 		setIsDirty(false);
-	}, [resetWizard, resetLineItems]);
+	}, [resetWizard, resetLineItems, resetValidation]);
 
 	useEffect(() => {
 		if (!isModalOpen) {
@@ -562,10 +532,12 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		[currentDraftId, deleteDraftMutation]
 	);
 
-	const templateClients = useMemo((): TemplateSearchClient[] => {
-		if (!clients) return [];
-		return clients.map((c) => ({ id: c.id, name: c.name }));
-	}, [clients]);
+	const { clients: templateClients, onClientQueryChange } =
+		useClientFilterSearch(isDraftPanelOpen);
+	const draftClientNames = useClientNames(
+		drafts.map((d) => d.client_id),
+		isDraftPanelOpen,
+	);
 
 	const draftResults = useMemo((): TemplateSearchResult[] => {
 		return drafts.map((d: DraftSummary) => ({
@@ -585,26 +557,9 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 			createdAt: d.created_at,
 			isDeletable: true,
 			clientId: d.client_id ?? undefined,
-			clientName: d.client_id
-				? templateClients.find((c) => c.id === d.client_id)?.name
-				: undefined,
+			clientName: d.client_id ? draftClientNames[d.client_id] : undefined,
 		}));
-	}, [drafts, templateClients]);
-
-	const clientDropdownEntries = useMemo(() => {
-		if (clients?.length) {
-			return clients.map((c) => (
-				<option value={c.id} key={c.id}>
-					{c.name}
-				</option>
-			));
-		}
-		return (
-			<option disabled value="">
-				No clients found
-			</option>
-		);
-	}, [clients]);
+	}, [drafts, draftClientNames]);
 
 	const invokeCreate = async () => {
 		if (isLoading) return;
@@ -676,7 +631,7 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 			ends_at: scheduleState.endDate
 				? scheduleState.endDate.toISOString()
 				: undefined,
-			timezone,
+			default_technician_id: defaultTechnicianId || null,
 			generation_window_days: Number(scheduleState.generationWindow),
 			min_advance_days: Number(scheduleState.minAdvance),
 			billing_mode: billingConfig.billingBasis === "none" ? "none" : billingConfig.billingBasis === "fixed_amount" ? "subscription" : "per_visit",
@@ -700,60 +655,14 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		const parseResult = CreateRecurringPlanSchema.safeParse(newRecurringPlan);
 		if (!parseResult.success) {
 			setErrors(parseResult.error);
-			const errorPaths = parseResult.error.issues.map((i) => i.path[0]);
-			if (
-				errorPaths.some((p) =>
-					[
-						"name",
-						"client_id",
-						"description",
-						"address",
-						"coords",
-						"priority",
-					].includes(String(p))
-				)
-			) {
-				goToStep(1 as Step);
-			} else if (
-				errorPaths.some((p) =>
-					[
-						"starts_at",
-						"ends_at",
-						"generation_window_days",
-						"min_advance_days",
-					].includes(String(p))
-				) ||
-				errorPaths.includes("rule")
-			) {
-				goToStep(2 as Step);
-			} else if (
-				errorPaths.some((p) =>
-					[
-						"arrival_constraint",
-						"finish_constraint",
-						"arrival_time",
-						"arrival_window_start",
-						"arrival_window_end",
-						"finish_time",
-					].includes(String(p))
-				)
-			) {
-				goToStep(3 as Step);
-			} else if (errorPaths.includes("line_items")) {
-				goToStep(4 as Step);
-			} else if (
-				errorPaths.some((p) =>
-					["billing_mode", "invoice_timing", "auto_invoice"].includes(
-						String(p)
-					)
-				)
-			) {
-				goToStep(5 as Step);
-			}
+			const errorStep = stepForRecurringPlanErrors(parseResult.error);
+			if (errorStep) goToStep(errorStep as Step);
+			focusFirstInvalid();
 			return;
 		}
 
 		setErrors(null);
+		setSubmitError(null);
 		setIsLoading(true);
 		try {
 			const result = await createMutation.mutateAsync(newRecurringPlan);
@@ -768,24 +677,10 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 			navigate(`/dispatch/recurring-plans/${recurringPlanId}`);
 		} catch (error) {
 			console.error("Failed to create recurring plan:", error);
+			setSubmitError(errorMessage(error, "Couldn't create the plan. Try again."));
 		} finally {
 			setIsLoading(false);
 		}
-	};
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (!fieldErrors.length) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
 	};
 
 	const stepContent = useMemo(() => {
@@ -806,6 +701,7 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 					}
 					clientFilter={sourceClientFilter}
 					onClientFilterChange={setSourceClientFilter}
+					onClientQueryChange={onClientQueryChange}
 				/>
 			);
 		}
@@ -815,10 +711,19 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 				return (
 					<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 						<div className="min-w-0">
-							<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Plan Name *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-name`}
+								messageId={`${fid}-name-msg`}
+								error={fe.name}
+								required
+								className={LABEL}
+							>
+								Plan Name
+							</FieldLabel>
 							<input
+								id={`${fid}-name`}
+								aria-invalid={!!fe.name}
+								aria-describedby={describedBy(`${fid}-name-msg`, fe.name)}
 								type="text"
 								placeholder="Plan Name"
 								value={name}
@@ -826,68 +731,54 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 									setName(e.target.value);
 									markDirty();
 								}}
-								className="border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary placeholder:text-faint text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0"
+								className={`border border-border px-2.5 py-1.5 lg:py-2 xl:py-2.5 w-full rounded bg-base text-text-primary placeholder:text-faint text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0 ${fe.name ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="name" />
 						</div>
 
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 							<div className="min-w-0">
-								<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-									Client *
-								</label>
-								<Dropdown
-									entries={
-										clientDropdownEntries
-									}
+								<FieldLabel error={fe.client_id} required className={LABEL}>
+									Client
+								</FieldLabel>
+								<ClientPicker
 									value={clientId}
 									onChange={(v) => {
 										setClientId(v);
 										markDirty();
 									}}
-									placeholder="Select client"
 									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"client_id"
-									)}
+									error={!!fe.client_id}
 								/>
-								<ErrorDisplay path="client_id" />
 							</div>
-							<div className="min-w-0">
-								<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-									Priority
-								</label>
-								<Dropdown
-									entries={PRIORITY_ENTRIES}
-									value={priority}
-									onChange={(v) => {
-										setPriority(
-											v as Priority
-										);
-										markDirty();
-									}}
-									defaultValue="Medium"
-									disabled={isLoading}
-									error={errors?.issues.some(
-										(e) =>
-											e
-												.path[0] ===
-											"priority"
-									)}
-								/>
-								<ErrorDisplay path="priority" />
-							</div>
+							<PrioritySelect
+								value={priority}
+								onChange={(v) => {
+									setPriority(v);
+									markDirty();
+								}}
+								error={fe.priority}
+								disabled={isLoading}
+							/>
 						</div>
 
 						<div className="min-w-0">
-							<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Description *
-							</label>
+							<FieldLabel
+								htmlFor={`${fid}-description`}
+								messageId={`${fid}-description-msg`}
+								error={fe.description}
+								required
+								className={LABEL}
+							>
+								Description
+							</FieldLabel>
 							<textarea
+								id={`${fid}-description`}
+								aria-invalid={!!fe.description}
+								aria-describedby={describedBy(
+									`${fid}-description-msg`,
+									fe.description
+								)}
 								placeholder="Plan Description"
 								value={description}
 								onChange={(e) => {
@@ -896,20 +787,26 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 									);
 									markDirty();
 								}}
-								className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 xl:h-24 rounded bg-base text-text-primary placeholder:text-faint text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+								className={`${TEXTAREA} h-14 lg:h-20 xl:h-24 placeholder:text-faint ${fe.description ? FIELD_INVALID : ""}`}
 								disabled={isLoading}
 							/>
-							<ErrorDisplay path="description" />
 						</div>
 
 						<div
 							className="relative min-w-0"
 							style={{ zIndex: 50 }}
 						>
-							<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-								Address *
-							</label>
+							<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`}
+								error={fe.address ?? fe.coords}
+								required
+								className={LABEL}
+							>
+								Address
+							</FieldLabel>
 							<AddressForm
+								id={`${fid}-address`}
+								error={!!(fe.address ?? fe.coords)}
+								aria-describedby={describedBy(`${fid}-address-msg`, fe.address ?? fe.coords)}
 								mode={geoData ? "edit" : "create"}
 								originalValue={
 									geoData?.address || ""
@@ -919,8 +816,6 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 								handleChange={handleChangeAddress}
 								handleClear={handleClearAddress}
 							/>
-							<ErrorDisplay path="address" />
-							<ErrorDisplay path="coords" />
 						</div>
 					</div>
 				);
@@ -929,6 +824,13 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 				return (
 					<ScheduleConfiguration
 						mode="create"
+						timezone={orgTimezone}
+						technicians={technicians}
+						defaultTechnicianId={defaultTechnicianId}
+						onDefaultTechnicianChange={(id) => {
+							setDefaultTechnicianId(id);
+							markDirty();
+						}}
 						startDate={scheduleState.startDate}
 						endDate={scheduleState.endDate}
 						generationWindow={scheduleState.generationWindow}
@@ -997,6 +899,7 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 						}}
 						isLoading={isLoading}
 						errors={errors}
+						stepErrors={shownErrors}
 					/>
 				);
 
@@ -1006,8 +909,8 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 			case 4:
 				return (
 					<div className="min-w-0 flex flex-col">
-						<ErrorDisplay path="line_items" />
 						<LineItemsSection
+							errors={fe}
 							inventoryItems={inventoryItems}
 							onLinkInventory={setLineItemInventoryItem}
 							showDisposition
@@ -1065,9 +968,11 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		priority,
 		description,
 		isLoading,
-		clientDropdownEntries,
+		onClientQueryChange,
 		geoData,
 		errors,
+		fe,
+		fid,
 		scheduleState,
 		toggleWeekday,
 		activeLineItems,
@@ -1083,6 +988,9 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 		clearLineItemField,
 		billingConfig,
 		markDirty,
+		orgTimezone,
+		technicians,
+		defaultTechnicianId, shownErrors,
 	]);
 
 	// ── Hoisted TimeConstraints — must not remount on state change ───────────
@@ -1114,12 +1022,14 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 				initialArrivalWindowStart={constraintSeed.arrivalWindowStart}
 				initialArrivalWindowEnd={constraintSeed.arrivalWindowEnd}
 				initialFinishTime={constraintSeed.finishTime}
+				errors={timeErrors}
 			/>
 		</div>
 	);
 
 	return (
 		<FormWizardContainer<Step>
+			footerError={submitError}
 			title="Create Recurring Plan"
 			steps={STEPS}
 			currentStep={currentStep}
@@ -1129,10 +1039,9 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 			onClose={() => setIsModalOpen(false)}
 			canGoToStep={canGoToStep}
 			onStepClick={goToStep}
-			onNext={goNext}
+			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeCreate}
-			canGoNext={canGoNext}
+			onSubmit={guardSubmit(invokeCreate)}
 			submitLabel="Create Plan"
 			isSourceSearchOpen={isDraftPanelOpen}
 			sourceMode="draft"
@@ -1164,7 +1073,9 @@ const CreateRecurringPlan = ({ isModalOpen, setIsModalOpen }: CreateRecurringPla
 				createDraftMutation.isPending || updateDraftMutation.isPending
 			}
 		>
-			{stepContent}
+			<div ref={stepBodyRef} className="contents">
+				{stepContent}
+			</div>
 			{hoistedTimeConstraints}
 		</FormWizardContainer>
 	);

@@ -2,9 +2,11 @@ import { api } from "./axiosClient";
 import type { ApiResponse } from "../types/api";
 
 export interface SsoExchangeResponse {
-	token: string;
-	expiresIn: number;
-	user: { uid: string; email: string; role: string };
+	token?: string;
+	pendingToken?: string;
+	challenge?: "totp" | "enroll";
+	expiresIn?: number;
+	user?: { uid: string; email: string; role: string };
 	forcePasswordReset?: boolean;
 	resetToken?: string;
 }
@@ -28,11 +30,12 @@ export const ssoExchange = async (code: string): Promise<SsoExchangeResponse> =>
 		"/auth/sso/exchange",
 		{ code },
 	);
-	if (!response.data.data) {
+	const data = response.data.data;
+	if (!data) {
 		throw new Error(response.data.error?.message ?? "SSO exchange failed");
 	}
-	const token = response.data.data.token;
-	localStorage.setItem("accessToken", token);
-	api.defaults.headers.common["Authorization"] = `Bearer ${token}`;
-	return response.data.data;
+	const tokenToStore = data.token ?? data.pendingToken!;
+	localStorage.setItem("accessToken", tokenToStore);
+	api.defaults.headers.common["Authorization"] = `Bearer ${tokenToStore}`;
+	return data;
 };

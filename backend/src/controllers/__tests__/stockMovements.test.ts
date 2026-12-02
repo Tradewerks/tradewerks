@@ -1015,6 +1015,33 @@ describe("recordMovements — batch tracking", () => {
 		);
 	});
 
+	it("allowUntracked records a batch supplier_purchase intake with no batch as a gap", async () => {
+		const tx = makeTrackedTx();
+		tx.inventory_item.findMany.mockResolvedValue([batchRow("b1")]);
+		const m: MovementInput = {
+			inventory_item_id: "b1",
+			qty: 5,
+			from_location_type: "external",
+			to_location_type: "warehouse",
+			reason: "supplier_purchase",
+		};
+		await expect(recordMovements(tx as unknown as Tx, ORG, ACTOR, [m])).rejects.toThrow(
+			"must name a batch",
+		);
+
+		const tx2 = makeTrackedTx();
+		tx2.inventory_item.findMany.mockResolvedValue([batchRow("b1")]);
+		const result = await recordMovements(tx2 as unknown as Tx, ORG, ACTOR, [m], {
+			allowUntracked: true,
+		});
+		expect(result.gapItemIds).toContain("b1");
+		const { data } = tx2.stock_movement.createMany.mock.calls[0][0] as {
+			data: Record<string, unknown>[];
+		};
+		expect(String(data[0].note)).toContain("[TRACKING_GAP]");
+		expect(tx2.stock_batch.create).not.toHaveBeenCalled();
+	});
+
 	// ── Explicit-pick validation gaps (audit 2026-07-14, phase 0) ────────────────
 	//
 	// autoAllocateFifo (the no-explicit-picks path) already scopes candidate batches

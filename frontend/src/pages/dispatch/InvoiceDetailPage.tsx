@@ -37,6 +37,7 @@ import type { Dispute, DisputeResolution } from "../../types/disputes";
 import { downloadInvoicePdf, sendInvoice } from "../../api/invoices";
 import SendDocumentModal from "../../components/ui/SendDocumentModal";
 import FullPopup from "../../components/ui/FullPopup";
+import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import ReasonField from "../../components/ui/ReasonField";
 import LifecycleBar, {
 	LifecycleActions,
@@ -64,6 +65,8 @@ import {
 	PaymentMethodLabels,
 	type InvoiceStatus,
 	type PaymentMethod,
+	type QbDivergenceReason,
+	parseQbDivergenceReasons,
 	isOverdue,
 	isEditable,
 	isDeletable,
@@ -82,6 +85,7 @@ import { isV2Snapshot } from "../../types/tax";
 import {
 	useQBStatusQuery,
 	useQBInvoiceSyncMutation,
+	useMarkQbReconciledMutation,
 	useQBInvoiceEmailMutation,
 } from "../../hooks/useQuickbooks";
 import ChangeHistory from "../../components/activity/ChangeHistory";
@@ -113,6 +117,38 @@ const formatDateTime = (val: string | Date | null | undefined): string => {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 const NO_DISPUTES: Dispute[] = [];
+
+// Mirrors the dispatcher notification copy in backend services/qb/qbNotify.ts.
+const QB_DIVERGENCE_COPY: Record<QbDivergenceReason, { title: string; body: string }> = {
+	refund_not_in_qb: {
+		title: "Refund not in QuickBooks",
+		body: "Record the refund in QuickBooks, then mark the invoice reconciled.",
+	},
+	qb_payment_delete_failed: {
+		title: "Payment still in QuickBooks",
+		body: "Delete the payment in QuickBooks, then mark the invoice reconciled.",
+	},
+	qb_payment_overapplied: {
+		title: "QuickBooks payment larger than the balance",
+		body: "Check the payment in QuickBooks, then mark the invoice reconciled.",
+	},
+	qb_payment_duplicate: {
+		title: "Payment recorded twice in QuickBooks",
+		body: "Delete the extra payment in QuickBooks, then mark the invoice reconciled.",
+	},
+	qb_payment_on_void: {
+		title: "QuickBooks payment on a void invoice",
+		body: "Move or refund the payment in QuickBooks, then mark the invoice reconciled.",
+	},
+	refund_exceeds_payments: {
+		title: "Refunds now larger than payments",
+		body: "A payment was changed in QuickBooks. Check it, then mark the invoice reconciled.",
+	},
+	void_not_in_qb: {
+		title: "Void not in QuickBooks",
+		body: "Void the invoice in QuickBooks, then mark the invoice reconciled.",
+	},
+};
 
 export default function InvoiceDetailPage() {
 	const { invoiceId: invoiceIdParam, id: idParam } = useParams<{
@@ -211,6 +247,15 @@ export default function InvoiceDetailPage() {
 
 	const { data: qbStatus } = useQBStatusQuery();
 	const { mutate: syncToQB, isPending: isSyncingQB } = useQBInvoiceSyncMutation();
+	const { mutateAsync: markReconciled, isPending: isReconciling } = useMarkQbReconciledMutation();
+	// The qb_diverged_at the banner showed when the dialog opened. A 409 refetch
+	// must not swap it for a time whose new reasons the dispatcher never saw.
+	const [reconcileSeenAt, setReconcileSeenAt] = useState<string | null>(null);
+	const closeReconcile = () => {
+		setReconcileSeenAt(null);
+		setReconcileError(null);
+	};
+	const [reconcileError, setReconcileError] = useState<string | null>(null);
 
 	const sendEmailMutation = useQBInvoiceEmailMutation();
 	const primaryEmail = invoice?.client?.contacts?.find((c) => c.is_primary)?.contact?.email;
@@ -454,6 +499,11 @@ export default function InvoiceDetailPage() {
 	const qbSynced = qbInThisRealm && invoice.qb_sync_status === "synced";
 	const qbFailed = qbInThisRealm && invoice.qb_sync_status === "failed";
 	const qbTaxMismatch = qbInThisRealm && invoice.qb_sync_status === "tax_mismatch";
+	// Not gated on status: a diverged Void invoice still needs a person.
+	const qbDivergedAt = qbInThisRealm ? invoice.qb_diverged_at ?? null : null;
+	const qbDivergences = qbDivergedAt
+		? parseQbDivergenceReasons(invoice.qb_diverged_reason).map((r) => QB_DIVERGENCE_COPY[r])
+		: [];
 	// A credit adjustment lives in QuickBooks as a credit memo, even before it has an id there.
 	const qbIsCreditMemo = !!invoice.adjusts_invoice_id && Number(invoice.total) < 0;
 	const qbRemoteId = qbIsCreditMemo ? invoice.qb_credit_memo_id : invoice.qb_invoice_id;
@@ -1247,6 +1297,35 @@ export default function InvoiceDetailPage() {
 					</div>
 				)}
 
+				{qbDivergences.length > 0 && (
+					<div
+						role="status"
+						aria-label="QuickBooks problems"
+						className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-bg px-4 py-3 text-sm text-warning-text"
+					>
+						<AlertTriangle size={16} className="mt-0.5 flex-shrink-0" />
+						<ul className="flex-1 space-y-1">
+							{qbDivergences.map((d) => (
+								<li key={d.title}>
+									<span className="font-semibold">{d.title}.</span> {d.body}
+								</li>
+							))}
+						</ul>
+						{EDIT_INVOICE && (
+							<button
+								type="button"
+								onClick={() => {
+									setReconcileError(null);
+									setReconcileSeenAt(qbDivergedAt);
+								}}
+								className="flex-shrink-0 font-medium underline underline-offset-2 hover:text-text-primary"
+							>
+								Mark reconciled
+							</button>
+						)}
+					</div>
+				)}
+
 				{/* The amounts are the whole diagnosis, so they sit in the page
 				    rather than only in the badge's hover title. */}
 				{qbTaxMismatch && (
@@ -1422,7 +1501,7 @@ export default function InvoiceDetailPage() {
 													f
 												) => ({
 													...f,
-													amount: balanceDue,
+													amount: Number(balanceDue.toFixed(2)),
 												})
 											)
 										}
@@ -1884,6 +1963,30 @@ export default function InvoiceDetailPage() {
 				clientName={invoice.client?.name ?? ""}
 				contactEmail={invoice.client?.contacts?.[0]?.contact?.email}
 				contactName={invoice.client?.contacts?.[0]?.contact?.name}
+				notice={
+					["Sent", "Viewed", "PartiallyPaid", "Paid", "Disputed"].includes(invoice.status)
+						? "Email another copy of this invoice to the client? Its status will not change."
+						: undefined
+				}
+			/>
+
+			<ConfirmDialog
+				open={reconcileSeenAt !== null}
+				title="Mark reconciled"
+				body={`Mark Invoice ${invoice.invoice_number} as matching QuickBooks? Do this after you've fixed it in QuickBooks.`}
+				confirmLabel="Mark as matching"
+				pending={isReconciling}
+				error={reconcileError}
+				onConfirm={async () => {
+					if (!reconcileSeenAt) return;
+					try {
+						await markReconciled({ invoiceId: invoice.id, divergedAt: reconcileSeenAt });
+						closeReconcile();
+					} catch (error) {
+						setReconcileError(errorMessage(error, "Couldn't mark this invoice reconciled."));
+					}
+				}}
+				onCancel={closeReconcile}
 			/>
 
 			{/* Always mounted so FullPopup's close fade can play — matching

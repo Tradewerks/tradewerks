@@ -1,11 +1,21 @@
-﻿import { useState, useEffect, useMemo } from "react";
-import type { Technician, UpdateTechnicianInput } from "../../types/technicians";
+﻿import { useState, useEffect, useMemo, useId } from "react";
+import {
+	CreateTechnicianSchema,
+	type Technician,
+	type UpdateTechnicianInput,
+} from "../../types/technicians";
 import { useUpdateTechnicianMutation } from "../../hooks/useTechnicians";
 import { useOrgRolesQuery, useAssignOrgRoleMutation } from "../../hooks/useOrgRoles";
 import { usePermission } from "../../hooks/usePermission";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FIELD_INVALID, FieldLabel, describedBy } from "../ui/forms/FormField";
+import { useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 import DatePicker from "../ui/DatePicker";
 import Dropdown from "../ui/Dropdown";
+import TechnicianPhotoField from "./TechnicianPhotoField";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
 
 interface EditTechnicianProps {
 	isOpen: boolean;
@@ -27,11 +37,16 @@ const STATUS_ENTRIES = (
 	</>
 );
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+const EditTechnicianSchema = CreateTechnicianSchema.pick({
+	name: true,
+	email: true,
+	phone: true,
+	title: true,
+	cost_rate: true,
+});
 
 export default function EditTechnician({ isOpen, onClose, technician }: EditTechnicianProps) {
+	const fid = useId();
 	const [name, setName] = useState(technician.name);
 	const [email, setEmail] = useState(technician.email);
 	const [phone, setPhone] = useState(technician.phone);
@@ -41,8 +56,11 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 	const [hireDate, setHireDate] = useState<Date>(
 		technician.hire_date ? new Date(technician.hire_date) : new Date()
 	);
-	const [organizationRoleId, setOrganizationRoleId] = useState<string>(technician.organization_role?.id ?? "");
+	const [organizationRoleId, setOrganizationRoleId] = useState<string>(
+		technician.organization_role?.id ?? ""
+	);
 	const [costRate, setCostRate] = useState<string>(technician.cost_rate ?? "");
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	const canManage = usePermission("manage_technicians");
 	const updateTechnician = useUpdateTechnicianMutation();
@@ -51,6 +69,18 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 	const technicianRoles = orgRoles?.filter((r) => r.base_tier === "technician") ?? [];
 
 	const isLoading = updateTechnician.isPending || assignRole.isPending;
+
+	const fieldErrors = useMemo(() => {
+		const parsed = EditTechnicianSchema.safeParse({
+			name: name.trim(),
+			email: email.trim(),
+			phone: phone.trim(),
+			title: title.trim(),
+			cost_rate: canManage && costRate.trim() !== "" ? Number(costRate) : null,
+		});
+		return parsed.success ? {} : zodFieldErrors(parsed.error);
+	}, [name, email, phone, title, costRate, canManage]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
 
 	useEffect(() => {
 		if (isOpen) {
@@ -65,10 +95,15 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 			);
 			setOrganizationRoleId(technician.organization_role?.id ?? "");
 			setCostRate(technician.cost_rate ?? "");
+			setSubmitError(null);
+			resetErrors();
 		}
-	}, [isOpen, technician]);
+	}, [isOpen, technician, resetErrors]);
 
 	const handleSubmit = async () => {
+		if (isLoading) return;
+		if (!attempt()) return;
+		setSubmitError(null);
 		try {
 			await updateTechnician.mutateAsync({
 				id: technician.id,
@@ -82,7 +117,12 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 					hire_date: hireDate,
 					// Blank clears it back to "not set" — 0 would mean this tech is free.
 					...(canManage
-						? { cost_rate: costRate.trim() === "" ? null : Number(costRate) }
+						? {
+								cost_rate:
+									costRate.trim() === ""
+										? null
+										: Number(costRate),
+							}
 						: {}),
 				},
 			});
@@ -97,66 +137,103 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 			onClose();
 		} catch (error) {
 			console.error("Failed to update technician:", error);
+			setSubmitError(
+				errorMessage(error, "Couldn't save the technician. Try again.")
+			);
 		}
 	};
 
-	const isFormValid = useMemo(
-		() => !!(name.trim() && email.trim() && phone.trim() && title.trim()),
-		[name, email, phone, title]
-	);
+	const inputProps = (key: string) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!errors[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, errors[key]),
+		className: `${INPUT} ${errors[key] ? FIELD_INVALID : ""}`,
+	});
+	const labelProps = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: errors[key],
+		className: LABEL,
+	});
 
-	const formContent = useMemo(
-		() => (
+	return (
+		<FormWizardContainer
+			title="Edit Technician"
+			steps={[]}
+			currentStep={1}
+			visitedSteps={new Set([1])}
+			isLoading={updateTechnician.isPending}
+			isOpen={isOpen}
+			onClose={onClose}
+			onSubmit={handleSubmit}
+			submitLabel="Save Changes"
+			isEditMode
+		>
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
+				<FormErrorBanner message={submitError} className="mb-2" />
+				{/* Photo uploads on its own, outside Save Changes. */}
+				<div className="min-w-0">
+					<span className={LABEL}>Photo</span>
+					<TechnicianPhotoField technicianId={technician.id} />
+				</div>
+
 				{/* Name */}
 				<div className="min-w-0">
-					<label className={LABEL}>Full Name *</label>
+					<FieldLabel {...labelProps("name")} required>
+						Full Name
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="Full Name"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...inputProps("name")}
 					/>
 				</div>
 
 				{/* Email + Phone */}
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 					<div className="min-w-0">
-						<label className={LABEL}>Email *</label>
+						<FieldLabel {...labelProps("email")} required>
+							Email
+						</FieldLabel>
 						<input
 							type="email"
 							placeholder="email@example.com"
 							value={email}
 							onChange={(e) => setEmail(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("email")}
 						/>
 					</div>
 					<div className="min-w-0">
-						<label className={LABEL}>Phone *</label>
+						<FieldLabel {...labelProps("phone")} required>
+							Phone
+						</FieldLabel>
 						<input
 							type="tel"
 							placeholder="(555) 123-4567"
 							value={phone}
 							onChange={(e) => setPhone(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("phone")}
 						/>
 					</div>
 				</div>
 
 				{/* Title */}
 				<div className="min-w-0">
-					<label className={LABEL}>Title *</label>
+					<FieldLabel {...labelProps("title")} required>
+						Title
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="e.g. Senior Technician"
 						value={title}
 						onChange={(e) => setTitle(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...inputProps("title")}
 					/>
 				</div>
 
@@ -175,35 +252,44 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 				{/* Permission Role */}
 				<div className="min-w-0">
 					<label className={LABEL}>Permission Role</label>
-					<select
+					<Dropdown
 						value={organizationRoleId}
-						onChange={(e) => setOrganizationRoleId(e.target.value)}
-						className={INPUT}
+						onChange={(v) => setOrganizationRoleId(v)}
 						disabled={isLoading}
-					>
-						<option value="">— No Role —</option>
-						{technicianRoles.map((r) => (
-							<option key={r.id} value={r.id}>{r.name}</option>
-						))}
-					</select>
+						entries={
+							<>
+								<option value="">— No Role —</option>
+								{technicianRoles.map((r) => (
+									<option key={r.id} value={r.id}>
+										{r.name}
+									</option>
+								))}
+							</>
+						}
+					/>
 				</div>
 
 				{/* Cost Rate */}
 				{canManage && (
 					<div className="min-w-0">
-						<label className={LABEL}>Hourly Cost</label>
+						<FieldLabel {...labelProps("cost_rate")}>
+							Hourly Cost
+						</FieldLabel>
 						<input
 							type="number"
 							step="any"
 							min="0"
 							placeholder="Not set"
 							value={costRate}
-							onChange={(e) => setCostRate(e.target.value)}
-							className={INPUT}
+							onChange={(e) =>
+								setCostRate(e.target.value)
+							}
 							disabled={isLoading}
+							{...inputProps("cost_rate")}
 						/>
 						<p className="mt-0.5 text-xs text-text-tertiary">
-							Fully-burdened hourly cost (wage + tax + benefits). Not the billing rate.
+							Fully-burdened hourly cost (wage + tax +
+							benefits). Not the billing rate.
 						</p>
 					</div>
 				)}
@@ -237,25 +323,6 @@ export default function EditTechnician({ isOpen, onClose, technician }: EditTech
 					</div>
 				</div>
 			</div>
-		),
-		[name, email, phone, title, description, status, hireDate, organizationRoleId, technicianRoles, isLoading, costRate, canManage]
-	);
-
-	return (
-		<FormWizardContainer
-			title="Edit Technician"
-			steps={[]}
-			currentStep={1}
-			visitedSteps={new Set([1])}
-			isLoading={updateTechnician.isPending}
-			isOpen={isOpen}
-			onClose={onClose}
-			onSubmit={handleSubmit}
-			canGoNext={isFormValid}
-			submitLabel="Save Changes"
-			isEditMode
-		>
-			{formContent}
 		</FormWizardContainer>
 	);
 }

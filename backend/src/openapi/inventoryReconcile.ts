@@ -32,6 +32,12 @@ const linkageCounts = z.array(
 		total: z.number().int(),
 	}),
 );
+const linkageSuggestion = z.object({
+	inventory_item_id: z.uuid(),
+	name: z.string(),
+	sku: z.string().nullable(),
+	tier: z.enum(["exact", "case_insensitive", "code", "similar"]),
+});
 const linkageCandidate = z.object({
 	name: z.string(),
 	entities: z.array(linkageEntity),
@@ -42,10 +48,16 @@ const linkageCandidate = z.object({
 			inventory_item_id: z.uuid(),
 			name: z.string(),
 			sku: z.string().nullable(),
-			tier: z.enum(["exact", "case_insensitive", "code"]),
+			tier: z.enum(["exact", "case_insensitive", "code", "similar"]),
 		})
 		.nullable()
 		.describe("Suggested catalog item"),
+	suggestions: z
+		.array(linkageSuggestion)
+		.max(3)
+		.describe(
+			"Up to 3 catalog items worth a look: the match first, then `similar` names. `similar` is never auto-accepted.",
+		),
 	field_purchases: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 const linkName = z.object({
@@ -161,7 +173,11 @@ authed(
 						unmapped: z.array(linkageCandidate),
 						unmapped_total: z.number().int(),
 						unmapped_value: z.number(),
-						provisional: z.array(z.record(z.string(), z.unknown())),
+						provisional: z
+							.array(z.record(z.string(), z.unknown()))
+							.describe(
+								"Each row carries `suggestions` (up to 3 `similar` complete catalog items, never itself or another provisional item).",
+							),
 						provisional_total: z.number().int(),
 						provisional_value: z.number(),
 						dismissed: z.array(
@@ -244,11 +260,15 @@ authed(
 	"manage_inventory",
 	{
 		summary: "Search items to link to",
-		description: `${manageInvText} The same search as \`GET /inventory/search\`, plus \`exclude_id\` to leave one item out (e.g. the provisional item being merged).`,
+		description: `${manageInvText} The same search as \`GET /inventory/search\`, plus \`exclude_id\` to leave one item out (e.g. the provisional item being merged), \`exclude_provisional\` to drop provisional items (merge refuses them), and a similar-name top-up after the substring hits when they do not fill the limit.`,
 		request: {
 			query: z.object({
 				q: z.string().optional(),
 				exclude_id: z.uuid().optional(),
+				exclude_provisional: z
+					.enum(["true", "false"])
+					.optional()
+					.describe("true omits provisional items"),
 				limit: z.coerce
 					.number()
 					.int()
@@ -564,7 +584,7 @@ authed(
 	"manage_inventory",
 	{
 		summary: "Reject a provisional item",
-		description: `${manageInvText} Marks it inactive. Line items pointing at it keep their link.`,
+		description: `${manageInvText} Marks it inactive and unlinks every quote, job, visit, plan and invoice line pointing at it, so those lines return to the unmapped names queue. Field purchase lines keep their link.`,
 		request: { params: itemParams },
 		responses: {
 			200: json(envelope(z.null()), "Rejected (`data` is null)"),

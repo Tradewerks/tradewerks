@@ -24,6 +24,14 @@ export const DispatcherNotificationTypeEnum = z.enum([
 	"tax_rate_changed",
 	"qb_tax_code_needed",
 	"timesheet_issue_reported",
+	"customer_message_failed",
+	"sms_registration_update",
+	"customer_sms_reply",
+	"recurring_invoice_created",
+	"recurring_invoice_failed",
+	"recurring_plan_expiring",
+	"qb_sync_failed",
+	"qb_connection_lost",
 ]);
 
 const reportLayoutSchema = z.record(

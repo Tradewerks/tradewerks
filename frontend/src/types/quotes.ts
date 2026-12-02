@@ -189,27 +189,27 @@ export interface UpdateQuoteInput {
 }
 
 export const CreateQuoteSchema = z.object({
-	client_id: z.string().uuid("Invalid client ID"),
+	client_id: z.string().uuid("Select a client"),
 	request_id: z.string().uuid().optional(),
-	title: z.string().min(1, "Title is required"),
-	description: z.string().min(1, "Description is required"),
-	address: z.string().min(1, "Address is required"),
+	title: z.string().min(1, "Required"),
+	description: z.string().min(1, "Required"),
+	address: z.string().min(1, "Required"),
 	priority: z.enum(PriorityValues).default("Medium"),
 	status: z.enum(QuoteStatusValues).default("Draft"),
-	subtotal: z.number().min(0, "Subtotal must be positive"),
+	subtotal: z.number().min(0, "Must be 0 or more"),
 	tax_rate: z.number().min(0).max(1).optional(),
 	tax_amount: z.number().min(0).optional(),
 	discount_amount: z.number().min(0).optional(),
-	total: z.number().min(0, "Total must be positive"),
+	total: z.number().min(0, "Must be 0 or more"),
 	valid_until: z.coerce.date().optional(),
 	expires_at: z.coerce.date().optional(),
 	created_by_dispatcher_id: z.string().uuid().optional(),
 });
 
 export const UpdateQuoteSchema = z.object({
-	title: z.string().min(1).optional(),
-	description: z.string().min(1).optional(),
-	address: z.string().min(1).optional(),
+	title: z.string().min(1, "Required").optional(),
+	description: z.string().min(1, "Required").optional(),
+	address: z.string().min(1, "Required").optional(),
 	priority: z.enum(PriorityValues).optional(),
 	status: z.enum(QuoteStatusValues).optional(),
 	subtotal: z.number().min(0).optional(),

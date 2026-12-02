@@ -303,6 +303,20 @@ function luhn(digits: string): boolean {
 	return sum % 10 === 0;
 }
 
+/**
+ * GTIN-13/14 check digit (GS1 mod-10). A retail barcode can also pass Luhn, and the
+ * card filter would otherwise drop the one field that identifies the part.
+ */
+export function isGtin(digits: string): boolean {
+	if (!/^\d{13,14}$/.test(digits)) return false;
+	let sum = 0;
+	for (let i = 0; i < digits.length - 1; i++) {
+		const d = Number(digits[digits.length - 2 - i]);
+		sum += i % 2 === 0 ? d * 3 : d;
+	}
+	return (10 - (sum % 10)) % 10 === Number(digits[digits.length - 1]);
+}
+
 const MASKED_CARD = /[X*]{4,}\s?\d{4}/i;
 
 /** A tender line Textract mis-typed as an item or an id would carry the card with it. */
@@ -316,10 +330,18 @@ function looksLikeCard(text: unknown): boolean {
  * Only `VENDOR` names: the others are the bill-to and ship-to customer. A label is
  * kept only where `receiptLabelRank` reads it.
  */
-function retainField(f: TextractField): boolean {
+function retainField(f: TextractField, line = false): boolean {
 	if (typeOf(f) === "NAME" && !groupTypes(f).includes("VENDOR")) return false;
+	// Owner-approved exception: only a line-level PRODUCT_CODE that is exactly a valid
+	// GTIN-13/14 skips the card check on its value text; the label is still checked.
+	const valueText = f.ValueDetection?.Text;
+	const gtinCode =
+		line &&
+		typeOf(f) === "PRODUCT_CODE" &&
+		typeof valueText === "string" &&
+		isGtin(valueText);
 	return (
-		!looksLikeCard(f.ValueDetection?.Text) &&
+		(gtinCode || !looksLikeCard(valueText)) &&
 		!looksLikeCard(f.LabelDetection?.Text)
 	);
 }
@@ -438,7 +460,8 @@ export function retainable(raw: unknown): unknown {
 						)
 							.filter(
 								(f) =>
-									LINE_TYPES.has(typeOf(f)) && retainField(f),
+									LINE_TYPES.has(typeOf(f)) &&
+									retainField(f, true),
 							)
 							.map(keep),
 					})),
@@ -916,6 +939,7 @@ export function mapTextract(raw: unknown): ReceiptExtraction {
 				quantity: valueOf(best(own, "QUANTITY")),
 				unit_price: parsePrintedMoney(valueOf(best(own, "UNIT_PRICE"))),
 				line_total: parsePrintedMoney(valueOf(price)),
+				product_code: valueOf(best(own, "PRODUCT_CODE")),
 				// Below the line cutoff, so a pen-written line gets the low-confidence mark.
 				confidence:
 					isHandwritten(description) || isHandwritten(price)

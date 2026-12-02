@@ -25,6 +25,8 @@ import type { TaxGroup } from "../../../types/tax";
 import { useCreateProvisionalItemMutation } from "../../../hooks/useInventory";
 import Dropdown from "../../ui/Dropdown";
 import TaxGroupSelector from "./TaxGroupSelector";
+import { FIELD_INVALID } from "./FormField";
+import type { LineItemField, LineItemRowErrors } from "./lineItemErrors";
 import { formatCurrency } from "../../../util/util";
 
 // ── Shared primitives ─────────────────────────────────────────────────────────
@@ -92,6 +94,8 @@ interface LineItemCardProps {
 		disposition: LineItemDisposition | null,
 		vehicleId?: string | null,
 	) => void;
+	/** Revealed errors for this row (see lineItemErrors). */
+	errors?: LineItemRowErrors;
 }
 
 function DispositionPicker({
@@ -177,6 +181,7 @@ function InventoryPicker({
 	onLink,
 	onUndo,
 	showUndo,
+	error,
 	untyped = false,
 	showDisposition = false,
 	vehicles = [],
@@ -192,6 +197,7 @@ function InventoryPicker({
 	) => void;
 	onUndo?: (id: string, field: keyof BaseLineItem) => void;
 	showUndo: boolean;
+	error?: string;
 	/** No item type chosen yet — the line may still turn out to be labor. */
 	untyped?: boolean;
 	showDisposition?: boolean;
@@ -300,7 +306,10 @@ function InventoryPicker({
 				onFocus={() => setIsOpen(true)}
 				disabled={isLoading}
 				autoComplete="off"
-				className="border border-border px-2.5 h-[34px] w-full rounded bg-surface-inset border-input text-primary placeholder:text-faint text-sm lg:text-base pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border"
+				aria-label="Item name"
+				aria-invalid={!!error}
+				title={error}
+				className={`border border-border px-2.5 h-[34px] w-full rounded bg-surface-inset border-input text-primary placeholder:text-faint text-sm lg:text-base pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border ${error ? FIELD_INVALID : ""}`}
 			/>
 			{showUndo && (
 				<button
@@ -471,7 +480,9 @@ const LineItemCard = memo(
 		showDisposition = false,
 		vehicles = [],
 		onDispositionChange,
+		errors,
 	}: LineItemCardProps) => {
+		const bad = (field: LineItemField) => (errors?.[field] ? FIELD_INVALID : "");
 		const isDirty = (field: string) => dirtyFields[`li:${item.id}:${field}`];
 		const showUndo = (field: keyof BaseLineItem) => !!onUndo && isDirty(field);
 		const origItem = originalLineItemsMap?.get(item.id);
@@ -593,6 +604,7 @@ const LineItemCard = memo(
 								untyped={!item.item_type}
 								onUndo={onUndo}
 								showUndo={showUndo("name")}
+								error={errors?.name}
 								showDisposition={showDisposition}
 								vehicles={vehicles}
 								onDispositionChange={onDispositionChange}
@@ -611,7 +623,10 @@ const LineItemCard = memo(
 										)
 									}
 									disabled={isLoading}
-									className="border border-border px-2.5 h-[34px] w-full rounded bg-surface-inset border-input text-primary placeholder:text-faint text-sm pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border"
+									aria-label="Item name"
+									aria-invalid={!!errors?.name}
+									title={errors?.name}
+									className={`border border-border px-2.5 h-[34px] w-full rounded bg-surface-inset border-input text-primary placeholder:text-faint text-sm pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border ${bad("name")}`}
 								/>
 								{showUndo("name") && (
 									<button
@@ -762,7 +777,10 @@ const LineItemCard = memo(
 										)
 									}
 									disabled={isLoading}
-									className="border border-border px-2 h-[34px] w-full rounded bg-surface-inset border-input text-primary text-sm text-center pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+									aria-label="Quantity"
+									aria-invalid={!!errors?.quantity}
+									title={errors?.quantity}
+									className={`${bad("quantity")} border border-border px-2 h-[34px] w-full rounded bg-surface-inset border-input text-primary text-sm text-center pr-8 min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
 								/>
 								{showUndo("quantity") && (
 									<button
@@ -815,7 +833,10 @@ const LineItemCard = memo(
 										)
 									}
 									disabled={isLoading}
-									className="border border-border pl-6 pr-2 h-[34px] w-full rounded bg-surface-inset border-input text-primary text-sm min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+									aria-label="Unit price"
+									aria-invalid={!!errors?.unit_price}
+									title={errors?.unit_price}
+									className={`${bad("unit_price")} border border-border pl-6 pr-2 h-[34px] w-full rounded bg-surface-inset border-input text-primary text-sm min-w-0 focus:outline-none focus:ring-1 focus:ring-primary-border [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
 								/>
 								{showUndo("unit_price") && (
 									<button

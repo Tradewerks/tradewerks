@@ -14,6 +14,8 @@ export interface ExtractedLine {
 	unit_price: number;
 	line_total: number;
 	confidence: number | null;
+	/** The printed part/SKU/UPC as the receipt shows it; matching normalizes it separately. */
+	product_code: string | null;
 }
 
 export const OCR_HEADER_FIELDS = [
@@ -181,6 +183,17 @@ export function toText(v: unknown, max: number): string | null {
 	return trimmed === "" ? null : trimmed.slice(0, max);
 }
 
+/** Matching key for a printed code: separators and case carry no identity. */
+export function normalizeProductCode(raw: string | null | undefined): string | null {
+	if (typeof raw !== "string") return null;
+	const t = raw.trim();
+	// ASCII only: Postgres upper() and its \s differ from JS outside ASCII, and the
+	// SQL-built keys must agree with this one. Printed codes are ASCII anyway.
+	if (!/^[\x20-\x7E\t\n\v\f\r]*$/.test(t)) return null;
+	const n = t.toUpperCase().replace(/[\s\-./]/g, "");
+	return n === "" || n.length > 40 ? null : n;
+}
+
 /**
  * Quantity and line total are the two fields receipts most often omit, so both
  * are derived rather than dropped: a line with a price and no quantity is one
@@ -192,6 +205,7 @@ export function normalizeLine(input: {
 	unit_price: unknown;
 	line_total: unknown;
 	confidence: unknown;
+	product_code?: unknown;
 }): ExtractedLine | null {
 	const description = toText(input.description, 200);
 	if (!description) return null;
@@ -212,5 +226,6 @@ export function normalizeLine(input: {
 		unit_price,
 		line_total,
 		confidence: toConfidence(input.confidence),
+		product_code: toText(input.product_code, 100),
 	};
 }

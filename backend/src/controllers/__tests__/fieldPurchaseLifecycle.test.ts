@@ -22,12 +22,14 @@ import {
 	getCaptureLocation,
 	getPurchase,
 	getPurchaseExtraction,
+	linkSupplier,
 	replaceLines,
 	requestPreauth,
 	readInFlight,
 	retryOcr,
 	reviewPurchase,
 	runReceiptOcr,
+	SUPPLIER_REQUIRED,
 	secondSignoff,
 	settleRefund,
 	submitPurchase,
@@ -137,6 +139,11 @@ vi.mock("../../services/receiptOcr/ocrMetrics.js", async (importOriginal) => {
 	};
 });
 
+const mockMatchCodes = vi.fn(async () => new Map());
+vi.mock("../../services/catalogCodeMatch.js", () => ({
+	matchCatalogByCode: (...args: unknown[]) => mockMatchCodes(...args),
+}));
+
 const mockConsume = vi.fn();
 vi.mock("../../lib/entitlements/quota.js", () => ({
 	consumeQuota: (...args: unknown[]) => mockConsume(...args),
@@ -172,6 +179,7 @@ const tx: any = {
 		findMany: vi.fn().mockResolvedValue([]),
 		update: vi.fn(),
 		updateMany: vi.fn(),
+		count: vi.fn().mockResolvedValue(0),
 	},
 	field_purchase_job_allocation: {
 		deleteMany: vi.fn(),
@@ -182,7 +190,17 @@ const tx: any = {
 	},
 	job_visit_line_item: { deleteMany: vi.fn(), create: vi.fn(), update: vi.fn() },
 	field_purchase_event: { create: vi.fn() },
-	inventory_item: { findFirst: vi.fn(), create: vi.fn() },
+	inventory_item: {
+		findFirst: vi.fn(),
+		create: vi.fn(),
+		findMany: vi.fn(),
+		update: vi.fn(),
+	},
+	supplier_item: {
+		findFirst: vi.fn(),
+		createMany: vi.fn().mockResolvedValue({ count: 1 }),
+		updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+	},
 };
 
 type Line = {
@@ -285,6 +303,9 @@ beforeEach(() => {
 		lines: [],
 	});
 	tx.field_purchase_line.findMany.mockResolvedValue([]);
+	// Nothing billed yet unless a test says so.
+	tx.field_purchase_line.count.mockResolvedValue(0);
+	tx.inventory_item.findMany.mockResolvedValue([]);
 	// The receipt covers one job unless a test says otherwise, which is what lets
 	// `settleAllocations` hand every line the only job there is.
 	tx.field_purchase_job_allocation.findMany.mockResolvedValue([{ id: "alloc-a" }]);
@@ -829,6 +850,212 @@ describe("line entry", () => {
 		expect(tx.field_purchase_line.create.mock.calls[0][0].data).toMatchObject({
 			inventory_item_id: "provisional-1",
 			disposition: "receive",
+		});
+	});
+
+	describe("code matching on save", () => {
+		const line = { description: "Fitting", quantity: 1, unit_price: 10 };
+		beforeEach(() => {
+			mockMatchCodes.mockResolvedValue(new Map());
+		});
+
+		it("replaceLines persists product_code and resolved match_source", async () => {
+			mockMatchCodes.mockResolvedValue(
+				new Map([["AB123", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+
+			const res = await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: "ab-123", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(res.err).toBeUndefined();
+			expect(mockMatchCodes).toHaveBeenCalledTimes(1);
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data).toMatchObject({
+				inventory_item_id: ITEM_UUID,
+				product_code: "ab-123",
+				match_source: "vendor_sku",
+			});
+			expect(tx.inventory_item.create).not.toHaveBeenCalled();
+		});
+
+		it("a declined receive line resaved with its provisional stays declined", async () => {
+			const P = "66666666-6666-4666-8666-666666666666";
+			tx.inventory_item.findMany.mockResolvedValue([{ id: P }]);
+			mockDb.inventory_item.findMany.mockResolvedValue([{ id: P }]);
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{
+					lines: [
+						{
+							...line,
+							product_code: "ab-123",
+							declined_code_match: true,
+							inventory_item_id: P,
+							disposition: "receive",
+						},
+					],
+				},
+				{ techId: TECH },
+			);
+
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data).toMatchObject({
+				inventory_item_id: P,
+				match_source: "declined",
+			});
+		});
+
+		it("resaving a code-tier link the matcher lost clears it; a receive line gets a provisional", async () => {
+			tx.field_purchase_line.findMany
+				.mockResolvedValueOnce([]) // unbillLines: nothing billed
+				.mockResolvedValueOnce([
+					{ product_code: "AB-123", inventory_item_id: ITEM_UUID, match_source: "vendor_sku" },
+				]);
+			tx.inventory_item.findFirst.mockResolvedValue(null);
+			tx.inventory_item.create.mockResolvedValue({ id: "provisional-1" });
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{
+					lines: [
+						{
+							...line,
+							product_code: "ab-123",
+							inventory_item_id: ITEM_UUID,
+							disposition: "receive",
+						},
+					],
+				},
+				{ techId: TECH },
+			);
+
+			// Prior lines are read before they are deleted.
+			expect(tx.field_purchase_line.findMany.mock.invocationCallOrder[1]).toBeLessThan(
+				tx.field_purchase_line.deleteMany.mock.invocationCallOrder[0],
+			);
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data).toMatchObject({
+				inventory_item_id: "provisional-1",
+				match_source: null,
+			});
+		});
+
+		it("ignores a client-sent match_source", async () => {
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, match_source: "sku" }] },
+				{ techId: TECH },
+			);
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data.match_source).toBeNull();
+		});
+
+		it("receive line with code and no match creates provisional with code (supplier)", async () => {
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: "sup-1" }) as any);
+			tx.inventory_item.findFirst.mockResolvedValue(null);
+			tx.inventory_item.create.mockResolvedValue({ id: "provisional-1" });
+			tx.supplier_item.findFirst.mockResolvedValue(null);
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: "ab-123", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(tx.supplier_item.createMany.mock.calls[0][0].data[0]).toMatchObject({
+				organization_id: ORG,
+				supplier_id: "sup-1",
+				inventory_item_id: "provisional-1",
+				vendor_sku: "ab-123",
+				vendor_sku_key: "AB123",
+			});
+			expect(tx.supplier_item.createMany.mock.calls[0][0].data[0]).not.toHaveProperty(
+				"is_preferred",
+			);
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data).toMatchObject({
+				inventory_item_id: "provisional-1",
+				match_source: null,
+			});
+		});
+
+		it("receive line with code and no supplier puts the raw code in alt_ids", async () => {
+			tx.inventory_item.findFirst.mockResolvedValue(null);
+			tx.inventory_item.create.mockResolvedValue({ id: "provisional-1" });
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: " ab-123 ", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(tx.inventory_item.create.mock.calls[0][0].data.alt_ids).toEqual(["ab-123"]);
+			expect(tx.supplier_item.createMany).not.toHaveBeenCalled();
+		});
+
+		it("reusing a provisional that already has a vendor_sku attaches no second code", async () => {
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: "sup-1" }) as any);
+			tx.inventory_item.findFirst.mockResolvedValue({ id: "provisional-1", alt_ids: [] });
+			tx.supplier_item.findFirst.mockResolvedValue({ id: "si-1" });
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: "ab-123", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(tx.supplier_item.findFirst.mock.calls[0][0].where).toMatchObject({
+				organization_id: ORG,
+				inventory_item_id: "provisional-1",
+				vendor_sku_key: { not: null },
+			});
+			expect(tx.supplier_item.createMany).not.toHaveBeenCalled();
+			expect(tx.supplier_item.updateMany).not.toHaveBeenCalled();
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data.inventory_item_id).toBe(
+				"provisional-1",
+			);
+		});
+
+		it("reusing a provisional whose alt_ids already hold a code attaches no second code", async () => {
+			tx.inventory_item.findFirst.mockResolvedValue({ id: "provisional-1", alt_ids: ["OTHER-7"] });
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: "ab-123", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(tx.inventory_item.update).not.toHaveBeenCalled();
+			expect(tx.supplier_item.createMany).not.toHaveBeenCalled();
+			expect(tx.field_purchase_line.create.mock.calls[0][0].data.inventory_item_id).toBe(
+				"provisional-1",
+			);
+		});
+
+		it("reusing a code-less provisional gives it the line's code", async () => {
+			tx.inventory_item.findFirst.mockResolvedValue({ id: "provisional-1", alt_ids: [] });
+			tx.supplier_item.findFirst.mockResolvedValue(null);
+
+			await replaceLines(
+				ORG,
+				PURCHASE,
+				{ lines: [{ ...line, product_code: "ab-123", disposition: "receive" }] },
+				{ techId: TECH },
+			);
+
+			expect(tx.inventory_item.update).toHaveBeenCalledWith({
+				where: { id: "provisional-1" },
+				data: { alt_ids: ["ab-123"] },
+			});
 		});
 	});
 
@@ -1431,6 +1658,81 @@ describe("runReceiptOcr", () => {
 		expect(data.ocr_line_count).toBe(1);
 	});
 
+	describe("catalog code linking", () => {
+		const coded = (product_code: string | null, description = "Part") => ({
+			description,
+			quantity: 1,
+			unit_price: 5,
+			line_total: 5,
+			confidence: 0.9,
+			product_code,
+		});
+		function withCodedLines(codes: (string | null)[]) {
+			mockExtract.mockResolvedValue({
+				...BASE_EXTRACTION,
+				lines: codes.map((c, i) => coded(c, `Part ${i}`)),
+			});
+			mockProvider.mockReturnValue({ name: "textract", extract: mockExtract });
+		}
+		beforeEach(() => {
+			mockMatchCodes.mockReset();
+			mockMatchCodes.mockResolvedValue(new Map());
+		});
+
+		it("writes code and auto-links unique hits", async () => {
+			withCodedLines(["FIX-VSKU-1", "4006381330060", "SKU-FIX-3", "AMBIG-1", "UNKNOWN-9"]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([
+					["FIXVSKU1", { inventory_item_id: "A", tier: "vendor_sku" }],
+					["4006381330060", { inventory_item_id: "B", tier: "barcode" }],
+					["SKUFIX3", { inventory_item_id: "C", tier: "sku" }],
+				]),
+			);
+			currentPurchase();
+			await runReceiptOcr(ORG, PURCHASE, FILE);
+
+			const data = tx.field_purchase_line.createMany.mock.calls[0][0].data;
+			expect(data.map((d: Record<string, unknown>) => [d.product_code, d.inventory_item_id, d.match_source])).toEqual([
+				["FIX-VSKU-1", "A", "vendor_sku"],
+				["4006381330060", "B", "barcode"],
+				["SKU-FIX-3", "C", "sku"],
+				["AMBIG-1", null, null],
+				["UNKNOWN-9", null, null],
+			]);
+		});
+
+		it("uses existing purchase supplier when phone match fails", async () => {
+			withCodedLines(["X-1"]);
+			currentPurchase({ supplier_id: "S1" });
+			await runReceiptOcr(ORG, PURCHASE, FILE);
+
+			expect(mockMatchCodes).toHaveBeenCalledWith(tx, ORG, "S1", ["X-1"]);
+		});
+
+		it("does not match when lines already exist", async () => {
+			withCodedLines(["X-1"]);
+			currentPurchase({ _count: { lines: 2 } });
+			await runReceiptOcr(ORG, PURCHASE, FILE);
+
+			expect(mockMatchCodes).not.toHaveBeenCalled();
+			expect(tx.field_purchase_line.createMany).not.toHaveBeenCalled();
+		});
+
+		it("ocr_lines carries product_code but no match result", async () => {
+			withCodedLines(["FIX-VSKU-1"]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: "A", tier: "vendor_sku" }]]),
+			);
+			currentPurchase();
+			await runReceiptOcr(ORG, PURCHASE, FILE);
+
+			const [snap] = tx.field_purchase.update.mock.calls[0][0].data.ocr_lines;
+			expect(snap.product_code).toBe("FIX-VSKU-1");
+			expect(snap).not.toHaveProperty("inventory_item_id");
+			expect(snap).not.toHaveProperty("match_source");
+		});
+	});
+
 	it("never overwrites a header field the technician already filled in", async () => {
 		withProvider();
 		currentPurchase({ vendor_name: "Ferguson", total: new Prisma.Decimal(80) });
@@ -1440,6 +1742,33 @@ describe("runReceiptOcr", () => {
 		expect(data).not.toHaveProperty("vendor_name");
 		expect(data).not.toHaveProperty("total");
 		expect(data).toMatchObject({ tax_amount: 4.27 });
+	});
+
+	it("stores the receipt's phone on an untouched purchase", async () => {
+		mockExtract.mockResolvedValue({ ...BASE_EXTRACTION, vendor_phone: "(555) 010-2030" });
+		mockProvider.mockReturnValue({ name: "textract", extract: mockExtract });
+		currentPurchase({ vendor_phone: null });
+		await runReceiptOcr(ORG, PURCHASE, FILE);
+
+		const data = tx.field_purchase.update.mock.calls[0][0].data;
+		expect(data.vendor_phone).toBe("(555) 010-2030");
+	});
+
+	it("never overwrites a phone already on the purchase", async () => {
+		mockExtract.mockResolvedValue({ ...BASE_EXTRACTION, vendor_phone: "(555) 010-2030" });
+		mockProvider.mockReturnValue({ name: "textract", extract: mockExtract });
+		currentPurchase({ vendor_phone: "555-999-0000" });
+		await runReceiptOcr(ORG, PURCHASE, FILE);
+
+		expect(tx.field_purchase.update.mock.calls[0][0].data).not.toHaveProperty("vendor_phone");
+	});
+
+	it("writes no phone when the receipt shows none", async () => {
+		withProvider();
+		currentPurchase({ vendor_phone: null });
+		await runReceiptOcr(ORG, PURCHASE, FILE);
+
+		expect(tx.field_purchase.update.mock.calls[0][0].data).not.toHaveProperty("vendor_phone");
 	});
 
 	it("leaves existing lines alone but still records the extraction", async () => {
@@ -1706,6 +2035,222 @@ describe("runReceiptOcr", () => {
 			expect(updated().supplier_id).toBeUndefined();
 		});
 	});
+
+	describe("linkSupplier re-match", () => {
+		const SUP = "66666666-6666-4666-8666-666666666666";
+		const lineRow = (over: Record<string, unknown> = {}) => ({
+			id: "line-1",
+			product_code: "FIX-VSKU-1",
+			inventory_item_id: null,
+			match_source: null,
+			inventory_item: null,
+			...over,
+		});
+
+		beforeEach(() => {
+			mockDb.field_purchase.findFirst.mockResolvedValue({
+				id: PURCHASE,
+				supplier_id: null,
+				qb_sync_status: "not_synced",
+			} as never);
+			mockDb.supplier.findFirst.mockResolvedValue({ id: SUP } as never);
+			tx.field_purchase.findFirst.mockResolvedValue({ status: "pending_review" });
+		});
+
+		it("linking a supplier links a vendor_sku-only code, in the same transaction", async () => {
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+
+			const r = await linkSupplier(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(r.err).toBeUndefined();
+			expect(mockMatchCodes.mock.calls[0][2]).toBe(SUP);
+			expect(tx.field_purchase_line.update).toHaveBeenCalledWith({
+				where: { id: "line-1" },
+				data: { inventory_item_id: ITEM_UUID, match_source: "vendor_sku" },
+			});
+			// Written after the supplier, inside the one transaction.
+			expect(tx.field_purchase.update.mock.invocationCallOrder[0]).toBeLessThan(
+				tx.field_purchase_line.update.mock.invocationCallOrder[0],
+			);
+		});
+
+		it("PATCH supplier change re-matches code lines", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: null }) as never);
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+
+			const r = await updatePurchase(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(r.err).toBeUndefined();
+			expect(tx.field_purchase_line.update).toHaveBeenCalledWith({
+				where: { id: "line-1" },
+				data: { inventory_item_id: ITEM_UUID, match_source: "vendor_sku" },
+			});
+		});
+
+		it("PATCH with the same supplier does not re-match", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: SUP }) as never);
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+
+			await updatePurchase(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(mockMatchCodes).not.toHaveBeenCalled();
+			expect(tx.field_purchase_line.update).not.toHaveBeenCalled();
+		});
+
+		// The purchase as syncBilledLines reads it: one billed job-use line whose
+		// charge still names the item it was linked to before the re-match.
+		function billedAfterRematch() {
+			tx.field_purchase_line.count.mockResolvedValue(1);
+			tx.field_purchase.findUniqueOrThrow.mockResolvedValue({
+				id: PURCHASE,
+				kind: "purchase",
+				tax_amount: 0,
+				allocations: [{ id: "alloc-a", job_visit_id: "visit-1", lines: [] }],
+				lines: [
+					{
+						id: "line-1",
+						description: "Capacitor",
+						quantity: 1,
+						unit_price: 10,
+						inventory_item_id: ITEM_UUID,
+						disposition: "non_stock",
+						visit_line_item_id: "vli-1",
+						visit_line_item: { visit_id: "visit-1" },
+						allocation: { job_visit_id: "visit-1" },
+						inventory_item: { name: "Run Capacitor 45/5", unit_price: 35, taxable: true },
+					},
+				],
+			});
+		}
+
+		it("a re-match on a billed purchase re-prices its charge in the same transaction", async () => {
+			billedAfterRematch();
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+			const { emitToOrg } = await import("../../services/socketService.js");
+
+			const r = await linkSupplier(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(r.err).toBeUndefined();
+			expect(tx.job_visit_line_item.update).toHaveBeenCalledWith({
+				where: { id: "vli-1" },
+				data: expect.objectContaining({ name: "Run Capacitor 45/5", inventory_item_id: ITEM_UUID }),
+			});
+			// After the line moved, before the transaction returned.
+			expect(tx.field_purchase_line.update.mock.invocationCallOrder[0]).toBeLessThan(
+				tx.job_visit_line_item.update.mock.invocationCallOrder[0],
+			);
+			expect(mockRecomputeVisitTotals).toHaveBeenCalledWith("visit-1", ORG, tx);
+			expect(emitToOrg).toHaveBeenCalledWith(ORG, "job_visit:updated", {
+				visitId: "visit-1",
+				organizationId: ORG,
+			});
+		});
+
+		it("PATCH supplier change re-syncs billing when a line moved", async () => {
+			billedAfterRematch();
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: null }) as never);
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+
+			const { emitToOrg } = await import("../../services/socketService.js");
+
+			const r = await updatePurchase(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(r.err).toBeUndefined();
+			expect(tx.job_visit_line_item.update).toHaveBeenCalledWith({
+				where: { id: "vli-1" },
+				data: expect.objectContaining({ name: "Run Capacitor 45/5" }),
+			});
+			expect(emitToOrg).toHaveBeenCalledWith(ORG, "job_visit:updated", {
+				visitId: "visit-1",
+				organizationId: ORG,
+			});
+			// Shares are settled once: the re-sync reuses the settle that just ran.
+			const settles = tx.field_purchase_job_allocation.findMany.mock.calls.filter(
+				([arg]: [{ take?: number }]) => arg?.take === 2,
+			);
+			expect(settles).toHaveLength(1);
+		});
+
+		it("PATCH supplier change on an unbilled purchase emits no visit update", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(purchase({ supplier_id: null }) as never);
+			tx.field_purchase_line.count.mockResolvedValue(0);
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+			const { emitToOrg } = await import("../../services/socketService.js");
+
+			await updatePurchase(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(emitToOrg).not.toHaveBeenCalledWith(ORG, "job_visit:updated", expect.anything());
+		});
+
+		it("no charge is raised by a re-match before submit billed anything", async () => {
+			// A billable job-use line with a visit, but nothing billed yet (draft).
+			tx.field_purchase.findUniqueOrThrow.mockResolvedValue({
+				id: PURCHASE,
+				kind: "purchase",
+				tax_amount: 0,
+				allocations: [],
+				lines: [
+					{
+						id: "line-1",
+						description: "Capacitor",
+						quantity: 1,
+						unit_price: 10,
+						inventory_item_id: ITEM_UUID,
+						disposition: "non_stock",
+						visit_line_item_id: null,
+						visit_line_item: null,
+						allocation: { job_visit_id: "visit-1" },
+						inventory_item: { name: "Run Capacitor 45/5", unit_price: 35, taxable: true },
+					},
+				],
+			});
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+			mockMatchCodes.mockResolvedValue(
+				new Map([["FIXVSKU1", { inventory_item_id: ITEM_UUID, tier: "vendor_sku" }]]),
+			);
+
+			await linkSupplier(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(tx.field_purchase_line.update).toHaveBeenCalled();
+			expect(tx.job_visit_line_item.create).not.toHaveBeenCalled();
+			expect(tx.job_visit_line_item.update).not.toHaveBeenCalled();
+		});
+
+		it("no billing write when nothing was re-matched", async () => {
+			tx.field_purchase_line.count.mockResolvedValue(1);
+			tx.field_purchase_line.findMany.mockResolvedValue([]);
+
+			await linkSupplier(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(tx.field_purchase_line.count).not.toHaveBeenCalled();
+			expect(tx.job_visit_line_item.update).not.toHaveBeenCalled();
+		});
+
+		it("an approved purchase is not re-matched", async () => {
+			tx.field_purchase.findFirst.mockResolvedValue({ status: "approved" });
+			tx.field_purchase_line.findMany.mockResolvedValue([lineRow()]);
+
+			await linkSupplier(ORG, PURCHASE, { supplier_id: SUP }, { dispatcherId: DISPATCHER });
+
+			expect(tx.field_purchase.update).toHaveBeenCalled();
+			expect(tx.field_purchase_line.update).not.toHaveBeenCalled();
+		});
+	});
 });
 
 /**
@@ -1805,6 +2350,18 @@ describe("capture location", () => {
 		// Any coordinate key at all, not just the one shapePurchase strips by name:
 		// re-adding capture_lng to PURCHASE_SELECT would otherwise leak silently.
 		expect(Object.keys(body).filter((k) => k.startsWith("capture_l"))).toEqual([]);
+	});
+
+	it("selects product_code and match_source on detail lines", async () => {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		mockDb.field_purchase.findFirst.mockResolvedValue(purchase() as any);
+		mockDb.field_purchase_event.findMany.mockResolvedValue([] as never);
+
+		await getPurchase(ORG, PURCHASE, { dispatcherId: DISPATCHER });
+		const select = mockDb.field_purchase.findFirst.mock.calls[0][0]!.select as {
+			lines: { select: Record<string, unknown> };
+		};
+		expect(select.lines.select).toMatchObject({ product_code: true, match_source: true });
 	});
 
 	it("reports the absence too, so a missing position is not a missing field", async () => {
@@ -1990,7 +2547,7 @@ describe("second sign-off", () => {
 		kind: "purchase",
 		parent_purchase_id: null,
 		technician_id: TECH,
-		supplier_id: null,
+		supplier_id: "sup-1",
 		total: 900,
 		flags: [],
 		allocations: [{ job_visit_id: null }],
@@ -2050,6 +2607,129 @@ describe("second sign-off", () => {
 		expect(res.err).toBeUndefined();
 		expect(mockRecordMovements).toHaveBeenCalledTimes(1);
 		expect(tx.field_purchase.updateMany.mock.calls[0][0].data.status).toBe("approved");
+	});
+
+	describe("supplier gate", () => {
+		it("approve purchase without supplier refused with SUPPLIER_REQUIRED", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(approvable({ supplier_id: null }) as never);
+
+			const res = await reviewPurchase(
+				ORG,
+				PURCHASE,
+				{ decision: "approve" },
+				{ dispatcherId: DISPATCHER },
+			);
+
+			expect(res.err).toBe(SUPPLIER_REQUIRED);
+			expect(res.err).toBe("Link a supplier to approve");
+			// Refused before the claim, so nothing moved and the row is still pending.
+			expect(tx.field_purchase.updateMany).not.toHaveBeenCalled();
+			expect(mockRecordMovements).not.toHaveBeenCalled();
+		});
+
+		it("reject without supplier allowed", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(approvable({ supplier_id: null }) as never);
+			const res = await reviewPurchase(
+				ORG,
+				PURCHASE,
+				{ decision: "reject", note: "Not ours" },
+				{ dispatcherId: DISPATCHER },
+			);
+			expect(res.err).toBeUndefined();
+			expect(tx.field_purchase.updateMany.mock.calls[0][0].data.status).toBe("rejected");
+		});
+
+		it("refund approve without supplier allowed", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(
+				approvable({ kind: "refund", supplier_id: null, parent_purchase_id: PARENT_UUID }) as never,
+			);
+			const res = await reviewPurchase(
+				ORG,
+				PURCHASE,
+				{ decision: "approve" },
+				{ dispatcherId: DISPATCHER },
+			);
+			expect(res.err).toBeUndefined();
+			expect(tx.field_purchase.updateMany.mock.calls[0][0].data.status).toBe("approved");
+		});
+
+		it("secondSignoff without supplier allowed", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(
+				approvable({
+					status: "pending_second_signoff",
+					reviewed_by_id: DISPATCHER,
+					supplier_id: null,
+				}) as never,
+			);
+			const res = await secondSignoff(ORG, PURCHASE, { approve: true }, { dispatcherId: "disp-2" });
+			expect(res.err).toBeUndefined();
+			expect(tx.field_purchase.updateMany.mock.calls[0][0].data.status).toBe("approved");
+		});
+	});
+
+	describe("learning loop", () => {
+		const picked = {
+			product_code: "AB-12",
+			match_source: "manual",
+		};
+		const withPick = (over: Record<string, unknown> = {}) =>
+			approvable({
+				lines: [
+					{
+						id: "l1",
+						quantity: 1,
+						unit_price: 900,
+						inventory_item_id: ITEM_UUID,
+						disposition: "receive",
+						disposition_vehicle_id: null,
+						...picked,
+					},
+				],
+				...over,
+			}) as never;
+		const learned = () => tx.supplier_item.createMany.mock.calls.length;
+
+		beforeEach(() => {
+			tx.supplier_item.findFirst.mockResolvedValue(null);
+		});
+
+		it("teaches on a single-signer approval", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(withPick({ total: 100 }));
+			await reviewPurchase(ORG, PURCHASE, { decision: "approve" }, { dispatcherId: DISPATCHER });
+			expect(learned()).toBe(1);
+			expect(tx.supplier_item.createMany.mock.calls[0][0].data[0]).toMatchObject({
+				supplier_id: "sup-1",
+				inventory_item_id: ITEM_UUID,
+				vendor_sku_key: "AB12",
+			});
+		});
+
+		it("waits for the second signature when the approval is deferred", async () => {
+			mockDb.organization.findFirst.mockResolvedValue({
+				timezone: "UTC",
+				field_purchase_second_signoff_threshold: 500,
+			} as never);
+			mockDb.field_purchase.findFirst.mockResolvedValue(withPick());
+			await reviewPurchase(ORG, PURCHASE, { decision: "approve" }, { dispatcherId: DISPATCHER });
+			expect(learned()).toBe(0);
+
+			mockDb.field_purchase.findFirst.mockResolvedValue(
+				withPick({ status: "pending_second_signoff", reviewed_by_id: DISPATCHER }),
+			);
+			await secondSignoff(ORG, PURCHASE, { approve: true }, { dispatcherId: "disp-2" });
+			expect(learned()).toBe(1);
+		});
+
+		it("teaches nothing on a rejection", async () => {
+			mockDb.field_purchase.findFirst.mockResolvedValue(withPick());
+			await reviewPurchase(
+				ORG,
+				PURCHASE,
+				{ decision: "reject", note: "No" },
+				{ dispatcherId: DISPATCHER },
+			);
+			expect(learned()).toBe(0);
+		});
 	});
 });
 

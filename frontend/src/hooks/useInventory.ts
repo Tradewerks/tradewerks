@@ -21,6 +21,8 @@ import type { ItemOrigin, ReconcileSort } from "../api/inventory";
 import * as orgApi from "../api/org";
 import { qk, invalidate } from "../lib/queryKeys";
 import { useScanDispatcher } from "./useScanDispatcher";
+import { useDebouncedValue } from "./useDebouncedValue";
+import { useMemo } from "react";
 
 const useQuery = moduleQuery("inventory");
 
@@ -266,6 +268,52 @@ export const useBarcodeScanHandler = (
 	return useScanDispatcher({ onItem: onFound, onNotFound });
 };
 
+/** Category or location spellings already in use; the form suggests them as you type. */
+export const useInventoryFieldValues = (
+	field: "category" | "location",
+	enabled = true,
+): UseQueryResult<string[], Error> => {
+	return useQuery({
+		queryKey: qk.inventory.fieldValues(field),
+		queryFn: () => inventoryApi.getInventoryFieldValues(field),
+		enabled,
+		staleTime: 60_000,
+	});
+};
+
+/**
+ * Possible duplicates for the create/edit form, re-checked as the user types.
+ * Previous result stays on screen while the next one loads so the warning
+ * doesn't flicker between keystrokes.
+ */
+export const useInventoryDuplicateCheck = (
+	fields: { name: string; sku: string; barcode: string; exclude_id?: string },
+	enabled: boolean,
+): UseQueryResult<inventoryApi.DuplicateCheckResult, Error> => {
+	// Debounced as a string: a fresh object each render would never settle.
+	const key = useDebouncedValue(
+		JSON.stringify({
+			name: fields.name.trim(),
+			sku: fields.sku.trim(),
+			barcode: fields.barcode.trim(),
+			exclude_id: fields.exclude_id,
+		}),
+	);
+	const debounced = useMemo(
+		() =>
+			JSON.parse(key) as { name: string; sku: string; barcode: string; exclude_id?: string },
+		[key],
+	);
+	const hasInput = !!(debounced.name || debounced.sku || debounced.barcode);
+	return useQuery({
+		queryKey: qk.inventory.duplicateCheck(debounced),
+		queryFn: () => inventoryApi.checkInventoryDuplicates(debounced),
+		enabled: enabled && hasInput,
+		placeholderData: keepPreviousData,
+		staleTime: 30_000,
+	});
+};
+
 // ============================================================================
 // TAG QUERIES + MUTATIONS
 // ============================================================================
@@ -429,12 +477,17 @@ export const useReconcileLinesQuery = (key: {
 
 /** Search runs on the server, so the catalog never has to reach the client whole. */
 export const useReconcileTargetsQuery = (
-	opts: { q?: string; excludeId?: string },
+	opts: { q?: string; excludeId?: string; excludeProvisional?: boolean },
 	enabled = true
 ) =>
 	useQuery({
 		queryKey: qk.inventory.reconcileTargets(opts),
-		queryFn: () => inventoryApi.getReconcileTargets({ q: opts.q, exclude_id: opts.excludeId }),
+		queryFn: () =>
+			inventoryApi.getReconcileTargets({
+				q: opts.q,
+				exclude_id: opts.excludeId,
+				exclude_provisional: opts.excludeProvisional,
+			}),
 		enabled,
 		staleTime: 30_000,
 		placeholderData: keepPreviousData,
@@ -522,6 +575,8 @@ export const useMergeItemMutation = () => {
 			orgApi.mergeItem(itemId, targetId),
 		onSuccess: async () => {
 			await qc.invalidateQueries({ queryKey: qk.inventory.provisional });
+			// The Needs-detail row lives in the reconcile queue, a separate key.
+			await qc.invalidateQueries({ queryKey: qk.inventory.reconcile() });
 			await invalidate.warehouse(qc);
 		},
 	});
@@ -533,6 +588,8 @@ export const useRejectItemMutation = () => {
 		mutationFn: (itemId: string) => orgApi.rejectItem(itemId),
 		onSuccess: async () => {
 			await qc.invalidateQueries({ queryKey: qk.inventory.provisional });
+			// Drops the Needs-detail row and brings its unlinked lines back as Unmapped names.
+			await qc.invalidateQueries({ queryKey: qk.inventory.reconcile() });
 		},
 	});
 };

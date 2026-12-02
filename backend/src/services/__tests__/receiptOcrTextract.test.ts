@@ -9,7 +9,10 @@ import {
 	TextractClient,
 } from "@aws-sdk/client-textract";
 import { getReceiptOcrProvider } from "../receiptOcr/index.js";
-import { OcrProviderError } from "../receiptOcr/normalize.js";
+import {
+	OcrProviderError,
+	normalizeProductCode,
+} from "../receiptOcr/normalize.js";
 import { Slots } from "../receiptOcr/slots.js";
 import {
 	cleanVendor,
@@ -17,6 +20,7 @@ import {
 	extractWithTextract,
 	textractSlots,
 	handwrittenShare,
+	isGtin,
 	mapTextract,
 	parsePrintedDate,
 	parsePrintedMoney,
@@ -237,6 +241,7 @@ describe("mapTextract", () => {
 				unit_price: 18.75,
 				line_total: 37.5,
 				confidence: 0.93,
+				product_code: null,
 			},
 			{
 				description: "Contractor discount",
@@ -244,6 +249,7 @@ describe("mapTextract", () => {
 				unit_price: -3,
 				line_total: -3,
 				confidence: 0.5,
+				product_code: null,
 			},
 			{
 				description: "Wire nuts",
@@ -251,6 +257,7 @@ describe("mapTextract", () => {
 				unit_price: 18,
 				line_total: 18,
 				confidence: 0.88,
+				product_code: null,
 			},
 		]);
 	});
@@ -1335,5 +1342,116 @@ describe("Slots", () => {
 		slots.release();
 		await b;
 		expect(order).toEqual([1, 2]);
+	});
+});
+
+describe("product codes", () => {
+	// A line item carrying the given fields, in the shape retainable() takes.
+	const rawWithLine = (types: Record<string, string>) => ({
+		DocumentMetadata: { Pages: 1 },
+		ExpenseDocuments: [
+			{
+				ExpenseIndex: 1,
+				SummaryFields: [],
+				LineItemGroups: [
+					{
+						LineItemGroupIndex: 1,
+						LineItems: [
+							lineItem(
+								...Object.entries(types).map(([t, v]) => field(t, v)),
+								field("PRICE", "9.00"),
+							),
+						],
+					},
+				],
+			},
+		],
+	});
+
+	// 4006381330060 passes both GS1 mod-10 and Luhn (4006381333931 is GS1-only).
+	const GTIN_LUHN = "4006381330060";
+
+	it("normalizeProductCode edge cases", () => {
+		expect(normalizeProductCode(" ab-12.3 ")).toBe("AB123");
+		expect(normalizeProductCode("ab/12 3")).toBe("AB123");
+		expect(normalizeProductCode("--")).toBeNull();
+		expect(normalizeProductCode("")).toBeNull();
+		expect(normalizeProductCode(null)).toBeNull();
+		expect(normalizeProductCode("X".repeat(41))).toBeNull();
+	});
+
+	it("normalizeProductCode refuses non-ASCII so SQL-built keys always agree", () => {
+		expect(normalizeProductCode("straße-1")).toBeNull();
+		expect(normalizeProductCode("ıx-9")).toBeNull();
+		expect(normalizeProductCode("AB 123")).toBeNull();
+		expect(normalizeProductCode("AB 123")).toBeNull();
+		expect(normalizeProductCode("ＡＢ１")).toBeNull();
+		expect(normalizeProductCode("AB\u0000123")).toBeNull();
+		// Unicode whitespace at the ends is trimmed, not a reason to refuse.
+		expect(normalizeProductCode(" ab-1 ")).toBe("AB1");
+		// ASCII whitespace is stripped exactly as Postgres's \s strips it.
+		expect(normalizeProductCode("ab\t1\n2\r3\f4\v5 6")).toBe("AB123456");
+	});
+
+	it("maps PRODUCT_CODE onto the line", () => {
+		const ex = mapTextract(
+			retainable(rawWithLine({ ITEM: "Cap 45/5", PRODUCT_CODE: "CAP-455" })),
+		);
+		expect(ex.lines[0]!.product_code).toBe("CAP-455");
+	});
+
+	it("keeps a GTIN-valid, Luhn-valid EAN-13 in a line PRODUCT_CODE", () => {
+		const ex = mapTextract(
+			retainable(rawWithLine({ ITEM: "Wire", PRODUCT_CODE: GTIN_LUHN })),
+		);
+		expect(ex.lines[0]!.product_code).toBe(GTIN_LUHN);
+	});
+
+	it("still drops a 16-digit Luhn card in PRODUCT_CODE", () => {
+		const raw = rawWithLine({ ITEM: "Wire", PRODUCT_CODE: "4111111111111111" });
+		const ex = mapTextract(retainable(raw));
+		expect(ex.lines[0]!.product_code).toBeNull();
+		expect(JSON.stringify(retainable(raw))).not.toContain("4111111111111111");
+	});
+
+	it("still drops a GTIN+Luhn 13-digit value in a header field", () => {
+		const raw = rawWithLine({ ITEM: "Wire" });
+		raw.ExpenseDocuments[0]!.SummaryFields = [
+			field("INVOICE_RECEIPT_ID", GTIN_LUHN),
+		] as never;
+		expect(JSON.stringify(retainable(raw))).not.toContain(GTIN_LUHN);
+	});
+
+	it("drops a PRODUCT_CODE whose label holds a card number", () => {
+		const raw = rawWithLine({ ITEM: "Wire" });
+		const f = field("PRODUCT_CODE", "A1");
+		f.LabelDetection.Text = "4111111111111111";
+		raw.ExpenseDocuments[0]!.LineItemGroups[0]!.LineItems[0]!.LineItemExpenseFields.push(f);
+		const kept = JSON.stringify(retainable(raw));
+		expect(kept).not.toContain("4111111111111111");
+		expect(kept).not.toContain("PRODUCT_CODE");
+	});
+
+	it("still drops a Luhn-valid 13-digit run in other line fields", () => {
+		const kept = retainable(
+			rawWithLine({ ITEM: GTIN_LUHN, PRODUCT_CODE: "A1" }),
+		);
+		expect(JSON.stringify(kept)).not.toContain(GTIN_LUHN);
+	});
+
+	it("does not exempt a 13-digit PRODUCT_CODE that fails the GS1 check", () => {
+		// Luhn-valid but not GS1-valid: still treated as a card.
+		const kept = retainable(
+			rawWithLine({ ITEM: "Wire", PRODUCT_CODE: "4222222222222" }),
+		);
+		expect(JSON.stringify(kept)).not.toContain("4222222222222");
+	});
+
+	it("isGtin", () => {
+		expect(isGtin("4006381333931")).toBe(true);
+		expect(isGtin(GTIN_LUHN)).toBe(true);
+		expect(isGtin("4006381333932")).toBe(false);
+		expect(isGtin("12345678901234")).toBe(false);
+		expect(isGtin("400638133393")).toBe(false);
 	});
 });

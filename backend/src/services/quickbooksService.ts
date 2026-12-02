@@ -5,6 +5,9 @@ import { httpError, ErrorCodes } from "../types/responses.js";
 import { isDifferentCompany, notifyTaxCodeNeeds } from "./qb/qbConnectTaxGuard.js";
 import { signQbOAuthState, verifyQbOAuthState } from "./qb/qbOAuthState.js";
 import { log } from "./appLogger.js";
+import { QbHttpError } from "./qb/qbHttpError.js";
+import { notifyQbDisconnected } from "./qb/qbNotify.js";
+import { decryptSecret, encryptSecret } from "./crypto.js";
 
 // ============================================================================
 // QUICKBOOKS TEMPORARILY DISABLED — integration not ready for production.
@@ -13,6 +16,18 @@ import { log } from "./appLogger.js";
 // OAuth callback and webhook — short-circuits. To re-enable, flip QB_ENABLED to true.
 // ============================================================================
 export const QB_ENABLED = true;
+
+function getQBKey(): Buffer {
+	const keyHex = process.env.QB_TOKEN_ENCRYPTION_KEY;
+	if (!keyHex) {
+		throw new Error("QB_TOKEN_ENCRYPTION_KEY is not set in environment variables");
+	}
+	const keyBuffer = Buffer.from(keyHex, "hex");
+	if (keyBuffer.length !== 32) {
+		throw new Error("QB_TOKEN_ENCRYPTION_KEY must be 32 bytes (64 hex characters)");
+	}
+	return keyBuffer;
+}
 
 const QB_ENV = (process.env.QB_ENVIRONMENT ?? "sandbox") as "sandbox" | "production";
 export const QB_BASE =
@@ -67,7 +82,7 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 
 	const expiresAt = org.qb_token_expires_at?.getTime() ?? 0;
 	if (org.qb_access_token && expiresAt >= Date.now() + 5 * 60 * 1000) {
-		return { accessToken: org.qb_access_token, realmId: org.qb_realm_id };
+		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: org.qb_realm_id };
 	}
 
 	try{
@@ -76,18 +91,17 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 		// validateToken() that rejects our token because we never persist
 		// x_refresh_token_expires_in, so it throws before ever calling Intuit.
 		// refreshUsingToken POSTs the refresh token straight to Intuit.
-		const refreshed = await client.refreshUsingToken(org.qb_refresh_token);
+		const refreshed = await client.refreshUsingToken(decryptSecret(org.qb_refresh_token, getQBKey()));
 		const token = refreshed.getJson() as {
 			access_token: string;
 			refresh_token: string;
 			expires_in: number;
 		};
-
 		await sdb.organization.update({
 			where: { id: orgId },
 			data: {
-				qb_access_token: token.access_token,
-				qb_refresh_token: token.refresh_token,
+				qb_access_token: encryptSecret(token.access_token, getQBKey()),
+				qb_refresh_token: encryptSecret(token.refresh_token, getQBKey()),
 				qb_token_expires_at: new Date(Date.now() + token.expires_in * 1000),
 			}
 		});
@@ -95,15 +109,18 @@ async function doRefresh(orgId: string): Promise<{ accessToken: string; realmId:
 
 	}catch (err) {
 		if (isAuthGrantExpired(err)) {
-			// Refresh token is invalid — clear tokens so status returns disconnected
-			await sdb.organization.update({
-				where: { id: orgId },
+			// Refresh token is invalid — clear tokens so status returns disconnected.
+			// Conditional on the token that failed: a reconnect that landed meanwhile
+			// is kept, and only the one caller that clears it notifies.
+			const { count } = await sdb.organization.updateMany({
+				where: { id: orgId, qb_refresh_token: org.qb_refresh_token },
 				data: {
 					qb_access_token: null,
 					qb_refresh_token: null,
 					qb_token_expires_at: null,
 				},
 			});
+			if (count > 0) await notifyQbDisconnected(orgId);
 			throw new Error("QuickBooks authorization expired. Please reconnect.");
 		}
 		throw httpError(503, ErrorCodes.VALIDATION_ERROR, "QuickBooks temporarily unavailable, please retry.");
@@ -170,8 +187,8 @@ export async function handleCallback(
 			where: { id: orgId },
 			data: {
 				qb_realm_id: realmId,
-				qb_access_token: token.access_token,
-				qb_refresh_token: token.refresh_token,
+				qb_access_token: encryptSecret(token.access_token, getQBKey()),
+				qb_refresh_token: encryptSecret(token.refresh_token, getQBKey()),
 				qb_token_expires_at: new Date(Date.now() + token.expires_in * 1000),
 				qb_tax_codes_realm_id: realmId,
 				...(companyChanged && { qb_passthrough_tax_code_id: null }),
@@ -207,7 +224,7 @@ export async function getValidToken(orgId: string): Promise<{ accessToken: strin
 	// Fast path: access token still valid for >5 minutes.
 	const expiresAt = org.qb_token_expires_at?.getTime() ?? 0;
 	if (expiresAt >= Date.now() + 5 * 60 * 1000) {
-		return { accessToken: org.qb_access_token, realmId: org.qb_realm_id };
+		return { accessToken: decryptSecret(org.qb_access_token, getQBKey()), realmId: org.qb_realm_id };
 	}
 
 	// Needs refresh — serialize per org so concurrent callers share ONE refresh
@@ -230,10 +247,16 @@ export async function qbFetch(
 	method: string,
 	path: string,
 	body?: unknown,
+	opts?: { requestId?: string },
 ): Promise<unknown> {
 	const { accessToken, realmId } = await getValidToken(orgId);
 	const sep = path.includes("?") ? "&" : "?";
-	const url = `${QB_BASE}/v3/company/${realmId}${path}${sep}minorversion=75`;
+	let url = `${QB_BASE}/v3/company/${realmId}${path}${sep}minorversion=75`;
+	// QB caches the response per requestid, so a retried write returns the first result instead of
+	// creating a duplicate. Reads are already idempotent.
+	if (opts?.requestId && method.toUpperCase() !== "GET") {
+		url += `&requestid=${encodeURIComponent(opts.requestId)}`;
+	}
 
 	const res = await fetch(url, {
 		method,
@@ -247,7 +270,7 @@ export async function qbFetch(
 
 	if (!res.ok) {
 		const text = await res.text();
-		throw new Error(`QB ${method} ${path} → ${res.status}: ${text}`);
+		throw new QbHttpError(method, path, res.status, text);
 	}
 
 	return res.json();

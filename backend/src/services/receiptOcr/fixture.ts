@@ -35,12 +35,14 @@ const line = (
 	unitPrice: string,
 	price: string,
 	confidence = 96,
+	code: string | null = null,
 ) => ({
 	LineItemExpenseFields: [
 		field("ITEM", description, confidence),
 		field("QUANTITY", String(quantity), 99),
 		field("UNIT_PRICE", unitPrice, 97),
 		field("PRICE", price, 97),
+		...(code ? [field("PRODUCT_CODE", code, 97)] : []),
 	],
 });
 
@@ -62,16 +64,17 @@ export const FIXTURE_RAW = {
 				{
 					LineItemGroupIndex: 1,
 					LineItems: [
-						line("Capacitor 45/5 MFD 440V", 2, "24.99", "49.98"),
-						line("Contactor 2P 30A 24V coil", 1, "18.45", "18.45"),
-						line("R-410A refrigerant 25 lb", 1, "189.00", "189.00"),
+						line("Capacitor 45/5 MFD 440V", 2, "24.99", "49.98", 96, "FIX-VSKU-1"),
+						// A retail EAN-13 that also passes Luhn: it survives only via the GTIN exemption.
+						line("Contactor 2P 30A 24V coil", 1, "18.45", "18.45", 96, "4006381330060"),
+						line("R-410A refrigerant 25 lb", 1, "189.00", "189.00", 96, "SKU-FIX-3"),
 						// Smudged on the paper, as the cheapest line on a receipt usually is.
-						line("Line set 3/8 x 3/4 copper", 1, "62.40", "62.40", 60),
+						line("Line set 3/8 x 3/4 copper", 1, "62.40", "62.40", 60, "AMBIG-1"),
 						// A printed trade discount. Without one the demo receipt cannot
 						// show a signed line at all, and that is the path most likely to
 						// be got wrong: dropped, it makes the receipt disagree with its
 						// own lines and flags every discounted purchase.
-						line("Contractor discount", 1, "-32.00", "-32.00"),
+						line("Contractor discount", 1, "-32.00", "-32.00", 96, "UNKNOWN-9"),
 					],
 				},
 			],

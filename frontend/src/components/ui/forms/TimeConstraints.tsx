@@ -5,6 +5,8 @@ import type { ArrivalConstraint, FinishConstraint } from "../../../types/recurri
 import { UndoButton } from "./UndoButton";
 import { useTimeConstraints } from "../../../hooks/forms/useTimeConstraints";
 import Dropdown from "../Dropdown";
+import { FieldLabel } from "./FormField";
+import type { FieldErrors } from "./formErrors";
 
 export interface TimeConstraintsState {
 	arrivalConstraint: ArrivalConstraint;
@@ -26,6 +28,20 @@ interface TimeConstraintsProps {
 	initialArrivalWindowEnd?: Date | null;
 	initialFinishTime?: Date | null;
 	onStateChange?: (state: TimeConstraintsState) => void;
+	/** Field errors keyed by schema path (arrival_time, finish_constraint, ...). */
+	errors?: FieldErrors;
+}
+
+
+function SubLabel({ error, children }: { error?: string; children: React.ReactNode }) {
+	return (
+		<FieldLabel
+			error={error}
+			className="text-[10px] text-text-tertiary block uppercase tracking-wider"
+		>
+			{children}
+		</FieldLabel>
+	);
 }
 
 const TimeConstraints = ({
@@ -39,6 +55,7 @@ const TimeConstraints = ({
 	initialArrivalWindowEnd,
 	initialFinishTime,
 	onStateChange,
+	errors = {},
 }: TimeConstraintsProps) => {
 	const {
 		arrivalConstraint,
@@ -142,9 +159,9 @@ const TimeConstraints = ({
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 items-start">
 					{/* LEFT: constraint selector */}
 					<div className="space-y-1 min-w-0">
-						<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+						<SubLabel error={errors.arrival_constraint}>
 							Constraint
-						</label>
+						</SubLabel>
 						<div className="relative min-w-0">
 							<Dropdown
 								entries={
@@ -181,6 +198,7 @@ const TimeConstraints = ({
 									)
 								}
 								disabled={isLoading}
+								error={!!errors.arrival_constraint}
 							/>
 							{showUndo && (
 								<UndoButton
@@ -201,11 +219,16 @@ const TimeConstraints = ({
 					<div className="space-y-2 min-w-0">
 						{arrivalConstraint === "at" && (
 							<div className="space-y-1 min-w-0">
-								<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+								<SubLabel
+									error={errors.arrival_time}
+								>
 									Time
-								</label>
-								<div className="relative min-w-0">
+								</SubLabel>
+								<div
+									className="relative min-w-0"
+								>
 									<TimePicker
+										error={!!errors.arrival_time}
 										value={arrivalTime}
 										onChange={
 											setArrivalTime
@@ -232,11 +255,18 @@ const TimeConstraints = ({
 						{arrivalConstraint === "between" && (
 							<>
 								<div className="space-y-1 min-w-0">
-									<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+									<SubLabel
+										error={
+											errors.arrival_window_start
+										}
+									>
 										Start Time
-									</label>
-									<div className="relative min-w-0">
+									</SubLabel>
+									<div
+										className="relative min-w-0"
+									>
 										<TimePicker
+											error={!!errors.arrival_window_start}
 											value={
 												arrivalWindowStart
 											}
@@ -261,11 +291,18 @@ const TimeConstraints = ({
 									</div>
 								</div>
 								<div className="space-y-1 min-w-0">
-									<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+									<SubLabel
+										error={
+											errors.arrival_window_end
+										}
+									>
 										End Time
-									</label>
-									<div className="relative min-w-0">
+									</SubLabel>
+									<div
+										className="relative min-w-0"
+									>
 										<TimePicker
+											error={!!errors.arrival_window_end}
 											value={
 												arrivalWindowEnd
 											}
@@ -294,11 +331,18 @@ const TimeConstraints = ({
 
 						{arrivalConstraint === "by" && (
 							<div className="space-y-1 min-w-0">
-								<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+								<SubLabel
+									error={
+										errors.arrival_window_end
+									}
+								>
 									Deadline
-								</label>
-								<div className="relative min-w-0">
+								</SubLabel>
+								<div
+									className="relative min-w-0"
+								>
 									<TimePicker
+										error={!!errors.arrival_window_end}
 										value={
 											arrivalWindowEnd
 										}
@@ -350,9 +394,9 @@ const TimeConstraints = ({
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 items-start">
 					{/* LEFT */}
 					<div className="space-y-1 min-w-0">
-						<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+						<SubLabel error={errors.finish_constraint}>
 							Constraint
-						</label>
+						</SubLabel>
 						<div className="relative min-w-0">
 							<Dropdown
 								entries={
@@ -386,6 +430,7 @@ const TimeConstraints = ({
 									)
 								}
 								disabled={isLoading}
+								error={!!errors.finish_constraint}
 							/>
 							{showUndo && (
 								<UndoButton
@@ -407,13 +452,18 @@ const TimeConstraints = ({
 						{(finishConstraint === "at" ||
 							finishConstraint === "by") && (
 							<div className="space-y-1 min-w-0">
-								<label className="text-[10px] text-text-tertiary block uppercase tracking-wider">
+								<SubLabel
+									error={errors.finish_time}
+								>
 									{finishConstraint === "at"
 										? "Time"
 										: "Deadline"}
-								</label>
-								<div className="relative min-w-0">
+								</SubLabel>
+								<div
+									className="relative min-w-0"
+								>
 									<TimePicker
+										error={!!errors.finish_time}
 										value={finishTime}
 										onChange={
 											setFinishTime

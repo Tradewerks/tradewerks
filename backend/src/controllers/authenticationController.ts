@@ -86,11 +86,6 @@ export const login = async (res: Response, email: string, password: string) => {
 			);
 		}
 
-		// First login: skip OTP and go straight to forced password reset
-		if (!user.last_login) {
-			return await issueAuthTokens(res, user.id, effectiveRole);
-		}
-
 		const challenge = await mfaChallengeFor(user.id, effectiveRole, user.organization_id);
 		if (challenge === "totp") 
 			return { data: { challenge, pendingToken: generatePendingToken(user, effectiveRole, "pending_totp") } };
@@ -269,6 +264,19 @@ export const issueAuthTokens = async (
 	}
 };
 
+export const issueSessionOrChallenge = async (res: Response, userId: string, role: string) => {
+	const user = role === "technician"
+		? await db.technician.findUnique({ where: { id: userId } })
+		: await db.dispatcher.findUnique({ where: { id: userId } });
+	if (!user || user.deactivated_at) return createErrorResponse(ErrorCodes.INVALID_CREDENTIALS, "Invalid credentials");
+	const challenge = await mfaChallengeFor(user.id, role, user.organization_id);
+	if (challenge) {
+		const stage = challenge === "totp" ? "pending_totp" : "pending_mfa_enroll";
+		return { data: { challenge, pendingToken: generatePendingToken(user, role, stage) } };
+	}
+	return issueAuthTokens(res, userId, role);
+};
+
 // invalidate session token and clear cookies
 // access token is cleared on front end
 export const logout = async (res: Response, userData: any, token: string) => {
@@ -395,14 +403,14 @@ const resetPasswordSchema = z.object({
 
 type ResetTokenOwner = {
 	role: "technician" | "dispatcher" | "admin";
-	user: { id: string; organization_id: string | null; password_reset_token_expires_at: Date | null };
+	user: { id: string; email: string; organization_id: string | null; password_reset_token_expires_at: Date | null };
 };
 
 // Resolves the account that owns a reset token. The role is derived from the
 // row that holds the token (dispatcher.role may be "admin"), never from the
 // caller, so a reset can only ever re-issue the privileges the account already has.
 const findResetTokenOwner = async (token: string, roleHint?: string): Promise<ResetTokenOwner | null> => {
-	const select = { id: true, organization_id: true, password_reset_token_expires_at: true } as const;
+	const select = { id: true, email: true, organization_id: true, password_reset_token_expires_at: true } as const;
 	const lookupTechnician = async (): Promise<ResetTokenOwner | null> => {
 		const tech = await db.technician.findFirst({ where: { password_reset_token: token }, select });
 		return tech ? { role: "technician", user: tech } : null;
@@ -474,7 +482,7 @@ export const resetPassword = async (
 			actor_id: user.id,
 			changes: { password: { old: "[hashed]", new: "[hashed]" } },
 		});
-		return { err: "", userId: user.id, role };
+		return { err: "", userId: user.id, role, email: user.email };
 	} catch (e) {
 		if (e instanceof ZodError) {
 			return {

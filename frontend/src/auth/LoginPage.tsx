@@ -1,5 +1,5 @@
-import { Link } from "react-router-dom";
-import { useState } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { loginCall, verifyOTPCall, verifyMfaCall } from "../api/authenticate.ts";
 import { setupMfa, enableMfa, type MfaSetupResponse, type MfaSession } from "../api/mfa";
@@ -15,10 +15,11 @@ const EMPTY = ["", "", "", "", "", ""];
 
 export default function LoginPage() {
 	const email = new URLSearchParams(window.location.search).get("email") || "";
+	const { state } = useLocation();
 	const [name, setName] = useState(email);
 	const [password, setPassword] = useState("");
 	const [otp, setOtp] = useState<string[]>(EMPTY);
-	const [challenge, setChallenge] = useState<Challenge>("none");
+	const [challenge, setChallenge] = useState<Challenge>(state?.challenge ?? "none");
 	const [isLoading, setIsLoading] = useState(false);
 	const [loginError, setLoginError] = useState("");
 
@@ -32,6 +33,10 @@ export default function LoginPage() {
 
 	const finishLogin = useFinishLogin();
 	const { data: ssoProviders = [] } = useSsoProvidersQuery();
+
+	useEffect(() => {
+		if (state?.challenge === "enroll") setupMfa().then(setEnrollData).catch(() => setLoginError("Setup failed"));
+	}, [state?.challenge]);
 
 	const handleLogin = async (e: React.FormEvent) => {
 		e.preventDefault();

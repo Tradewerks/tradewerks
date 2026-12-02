@@ -108,17 +108,6 @@ export default function InventoryPage() {
 
 	const deleteMutation = useDeleteInventoryItemMutation();
 
-	// Distinct categories already in use, fed to the create/edit form's datalist.
-	// Derived from the list this page already holds — no extra request, and no
-	// new endpoint, since category is freetext with no canonical vocabulary.
-	const categorySuggestions = useMemo(
-		() =>
-			[...new Set(inventoryItems.map((i) => i.category).filter(Boolean))]
-				.sort((a, b) => a!.localeCompare(b!))
-				.map((c) => c as string),
-		[inventoryItems]
-	);
-
 	const filteredItems = useMemo(() => {
 		let items = inventoryItems;
 
@@ -521,7 +510,6 @@ export default function InventoryPage() {
 				}}
 				existingItem={editingItem}
 				prefillBarcode={createPrefillBarcode}
-				categorySuggestions={categorySuggestions}
 			/>
 
 			{/* Barcode Scanner */}

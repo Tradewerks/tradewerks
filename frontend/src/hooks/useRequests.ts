@@ -19,13 +19,6 @@ import * as requestApi from "../api/requests";
 // REQUEST QUERIES
 // ============================================================================
 
-export const useAllRequestsQuery = (): UseQueryResult<Request[], Error> => {
-	return useQuery({
-		queryKey: ["requests"],
-		queryFn: requestApi.getAllRequests,
-	});
-};
-
 export const useRequestByIdQuery = (
 	id: string | null | undefined,
 	options?: { enabled?: boolean }
@@ -192,12 +185,12 @@ export const useCreateRequestNoteMutation = (): UseMutationResult<
 			requestId: string;
 			data: CreateRequestNoteInput;
 		}) => requestApi.createRequestNote(requestId, data),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId, "notes"],
 			});
 		},
@@ -224,12 +217,12 @@ export const useUpdateRequestNoteMutation = (): UseMutationResult<
 			noteId: string;
 			data: UpdateRequestNoteInput;
 		}) => requestApi.updateRequestNote(requestId, noteId, data),
-		onSuccess: async (updatedNote, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (updatedNote, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId, "notes"],
 			});
 
@@ -254,12 +247,12 @@ export const useDeleteRequestNoteMutation = (): UseMutationResult<
 	return useMutation({
 		mutationFn: ({ requestId, noteId }: { requestId: string; noteId: string }) =>
 			requestApi.deleteRequestNote(requestId, noteId),
-		onSuccess: async (_, variables) => {
-			await queryClient.invalidateQueries({
+		onSuccess: (_, variables) => {
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId],
 			});
 
-			await queryClient.invalidateQueries({
+			void queryClient.invalidateQueries({
 				queryKey: ["requests", variables.requestId, "notes"],
 			});
 

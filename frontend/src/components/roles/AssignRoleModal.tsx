@@ -2,6 +2,10 @@ import { useState, useEffect } from "react";
 import FullPopup from "../ui/FullPopup";
 import { useOrgRolesQuery, useAssignOrgRoleMutation } from "../../hooks/useOrgRoles";
 import LoadSvg from "../../assets/icons/loading.svg?react";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { errorMessage } from "../../util/util";
+import { LABEL } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface AssignRoleModalProps {
 	isOpen: boolean;
@@ -12,30 +16,33 @@ interface AssignRoleModalProps {
 	currentRoleId?: string | null;
 }
 
-const SELECT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-
 const AssignRoleModal = ({ isOpen, onClose, userId, userType, userName, currentRoleId }: AssignRoleModalProps) => {
 	const { data: roles, isLoading: rolesLoading } = useOrgRolesQuery();
 	const assignMutation = useAssignOrgRoleMutation();
 	const [selectedRoleId, setSelectedRoleId] = useState<string>("");
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (isOpen) {
 			setSelectedRoleId(currentRoleId ?? "");
+			setSaveError(null);
 		}
 	}, [isOpen, currentRoleId]);
 
 	const tierRoles = roles?.filter((r) => r.base_tier === userType) ?? [];
 
 	const handleConfirm = async () => {
-		await assignMutation.mutateAsync({
-			user_id: userId,
-			user_type: userType,
-			role_id: selectedRoleId || null,
-		});
-		onClose();
+		setSaveError(null);
+		try {
+			await assignMutation.mutateAsync({
+				user_id: userId,
+				user_type: userType,
+				role_id: selectedRoleId || null,
+			});
+			onClose();
+		} catch (err) {
+			setSaveError(errorMessage(err, "Failed to assign role."));
+		}
 	};
 
 	const content = (
@@ -52,19 +59,21 @@ const AssignRoleModal = ({ isOpen, onClose, userId, userType, userName, currentR
 			) : (
 				<div>
 					<label className={LABEL}>Role</label>
-					<select
+					<Dropdown
 						value={selectedRoleId}
-						onChange={(e) => setSelectedRoleId(e.target.value)}
-						className={SELECT}
+						onChange={(v) => setSelectedRoleId(v)}
 						disabled={assignMutation.isPending}
-					>
-						<option value="">— No Role —</option>
-						{tierRoles.map((role) => (
-							<option key={role.id} value={role.id}>
-								{role.name}
-							</option>
-						))}
-					</select>
+						entries={
+							<>
+								<option value="">— No Role —</option>
+								{tierRoles.map((role) => (
+									<option key={role.id} value={role.id}>
+										{role.name}
+									</option>
+								))}
+							</>
+						}
+					/>
 					{tierRoles.length === 0 && (
 						<p className="mt-1 text-xs text-text-tertiary">
 							No {userType} roles exist yet. Create one first.
@@ -73,27 +82,24 @@ const AssignRoleModal = ({ isOpen, onClose, userId, userType, userName, currentR
 				</div>
 			)}
 
-			{assignMutation.isError && (
-				<p className="text-xs text-error-text">
-					{(assignMutation.error as Error)?.message ?? "Failed to assign role."}
-				</p>
-			)}
-
-			<div className="flex justify-end gap-2 pt-1">
-				<button
-					onClick={onClose}
-					disabled={assignMutation.isPending}
-					className="px-4 h-[34px] rounded border border-border text-sm text-text-secondary hover:bg-surface transition-colors disabled:opacity-40"
-				>
-					Cancel
-				</button>
-				<button
-					onClick={handleConfirm}
-					disabled={assignMutation.isPending || rolesLoading}
-					className="px-4 h-[34px] rounded bg-primary text-on-primary text-sm font-medium hover:bg-primary/90 transition-colors disabled:opacity-40"
-				>
-					{assignMutation.isPending ? "Saving..." : "Confirm"}
-				</button>
+			<div className="flex items-center justify-between gap-3 pt-1">
+				<FormFooterError message={saveError} />
+				<div className="flex shrink-0 gap-2">
+					<button
+						onClick={onClose}
+						disabled={assignMutation.isPending}
+						className="px-4 h-[34px] rounded border border-border text-sm text-text-secondary hover:bg-surface transition-colors disabled:opacity-40"
+					>
+						Cancel
+					</button>
+					<button
+						onClick={handleConfirm}
+						disabled={assignMutation.isPending || rolesLoading}
+						className="px-4 h-[34px] rounded bg-primary text-on-primary text-sm font-medium hover:bg-primary/90 transition-colors disabled:opacity-40"
+					>
+						{assignMutation.isPending ? "Saving..." : "Confirm"}
+					</button>
+				</div>
 			</div>
 		</div>
 	);

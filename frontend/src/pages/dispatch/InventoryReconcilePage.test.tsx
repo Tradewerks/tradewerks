@@ -9,6 +9,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import type { ReconcileQueue, ReconcileTarget } from "../../api/inventory";
+import { TierChip } from "../../components/reconcile/reconcileUi";
 import InventoryReconcilePage from "./InventoryReconcilePage";
 
 const mockApply = vi.fn();
@@ -24,6 +25,8 @@ const mockReject = vi.fn();
 let lastQueryOpts: unknown;
 /** Last key the drill-in asked for, which is how a row proves it can be settled. */
 let lastLinesKey: unknown;
+/** Last options the merge/map picker searched targets with. */
+let lastTargetsOpts: unknown;
 let queueData: ReconcileQueue | undefined;
 let queueError = false;
 
@@ -77,7 +80,10 @@ vi.mock("../../hooks/useInventory", () => ({
 		lastLinesKey = key;
 		return { data: { lines: [], total: 0 }, isLoading: false, isError: false };
 	},
-	useReconcileTargetsQuery: () => ({ data: TARGETS, isFetching: false }),
+	useReconcileTargetsQuery: (opts: unknown) => {
+		lastTargetsOpts = opts;
+		return { data: TARGETS, isFetching: false };
+	},
 	// The picker declares both hooks and enables one by scope — hooks cannot be
 	// conditional. This page is always the reconcile scope, so this stays empty.
 	useCatalogSearchQuery: () => ({ data: [], isFetching: false }),
@@ -127,6 +133,7 @@ const provisionalRow = (
 	vehicle_stocks: [],
 	lines: 2,
 	value: 2400,
+	suggestions: [],
 	...overrides,
 });
 
@@ -138,6 +145,7 @@ const unmappedRow = (
 	lines: 3,
 	value: 480,
 	match: null,
+	suggestions: [],
 	...overrides,
 });
 
@@ -180,22 +188,40 @@ beforeEach(() => {
 	queueError = false;
 	lastQueryOpts = undefined;
 	lastLinesKey = undefined;
+	lastTargetsOpts = undefined;
 });
+
+/** The open detail pane, found from its header's name. */
+function pane(name: string) {
+	return screen.getByRole("heading", { level: 2, name }).closest("header")!.parentElement!;
+}
+
+/** Buttons in the open pane wearing the solid primary fill (not a card's tint). */
+function primaryButtons(name = "Mystery Coil") {
+	return within(pane(name))
+		.getAllByRole("button")
+		.filter((b) => /(^|\s)bg-primary(\s|$)/.test(b.className));
+}
+
+async function chooseVerdict(label: RegExp) {
+	await userEvent.click(screen.getByRole("radio", { name: label }));
+}
 
 describe("InventoryReconcilePage — provisional verbs", () => {
 	test("adopt is blocked until a cost exists, then sends it with the unit", async () => {
 		queueData = makeQueue({ provisional: [provisionalRow({ cost: null })] });
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
 
-		const confirm = screen.getByRole("button", { name: "Adopt into catalog" });
+		const confirm = screen.getByRole("button", { name: "Add to catalog" });
 		// A cost basis is the one thing that cannot be skipped: without it the item
 		// reads as free to weighted average cost.
 		expect(confirm).toBeDisabled();
 		expect(confirm).toHaveAttribute("title", "A cost is required to adopt an item");
 
 		await userEvent.type(screen.getByLabelText("Cost per unit"), "42.5");
-		await userEvent.click(screen.getByRole("button", { name: "Adopt into catalog" }));
+		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		// Unit travels with the adopt: it is the last chance to fix a tech-submitted
 		// default before the row leaves this surface for good.
@@ -210,11 +236,12 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		queueData = makeQueue({ provisional: [provisionalRow({ cost: 12 })] });
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
 
-		await userEvent.type(screen.getByLabelText("Low-stock at"), "4");
+		await userEvent.type(screen.getByLabelText("Reorder point"), "4");
 		await userEvent.clear(screen.getByLabelText("Warehouse qty now"));
 		await userEvent.type(screen.getByLabelText("Warehouse qty now"), "6");
-		await userEvent.click(screen.getByRole("button", { name: "Adopt into catalog" }));
+		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		expect(mockAdopt).toHaveBeenCalledWith({
 			itemId: "item-1",
@@ -229,9 +256,10 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		queueData = makeQueue({ provisional: [provisionalRow({ cost: 12 })] });
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
 
-		await userEvent.type(screen.getByLabelText("Location (optional)"), "  A42 - 325  ");
-		await userEvent.click(screen.getByRole("button", { name: "Adopt into catalog" }));
+		await userEvent.type(screen.getByLabelText("Location"), "  A42 - 325  ");
+		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		expect(mockAdopt).toHaveBeenCalledWith({
 			itemId: "item-1",
@@ -246,8 +274,9 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		queueData = makeQueue({ provisional: [provisionalRow({ cost: 12 })] });
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
 
-		await userEvent.click(screen.getByRole("button", { name: "Adopt into catalog" }));
+		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		expect(mockAdopt).toHaveBeenCalledWith({
 			itemId: "item-1",
@@ -261,13 +290,56 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
 
+		// "Already in catalog" is the default answer, so the merge picker is right there.
 		await pickFromCombobox("Merge Field Compressor into", /Compressor 2T/);
-		await userEvent.click(screen.getByRole("button", { name: "Merge" }));
+		await userEvent.click(screen.getByRole("button", { name: "Merge into Compressor 2T" }));
 
 		// Choosing a target must not write anything on its own.
 		expect(mockMerge).not.toHaveBeenCalled();
 		await userEvent.click(dialogButton("Merge this part away?", "Merge"));
 		expect(mockMerge).toHaveBeenCalledWith({ itemId: "item-1", targetId: "cat-1" });
+	});
+
+	test("a suggestion's merge opens the confirm naming it, and nothing on the card is primary", async () => {
+		const similar = {
+			inventory_item_id: "cat-9",
+			name: "Compressor 2 Ton",
+			sku: "CMP-2TON",
+			tier: "similar" as const,
+		};
+		queueData = makeQueue({
+			provisional: [provisionalRow({ suggestions: [similar] })],
+		});
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+
+		// Merge always confirms first, so no button on this card wears the primary fill.
+		expect(primaryButtons("Field Compressor")).toEqual([]);
+
+		const group = screen.getByRole("group", { name: /Suggested matches/ });
+		await userEvent.click(within(group).getByRole("radio", { name: /Compressor 2 Ton/ }));
+		expect(mockMerge).not.toHaveBeenCalled();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Merge into Compressor 2 Ton" })
+		);
+		expect(mockMerge).not.toHaveBeenCalled();
+
+		const dialog = screen.getByRole("dialog", { name: "Merge this part away?" });
+		expect(within(dialog).getByText("Compressor 2 Ton")).toBeInTheDocument();
+		await userEvent.click(dialogButton("Merge this part away?", "Merge"));
+		expect(mockMerge).toHaveBeenCalledWith({ itemId: "item-1", targetId: "cat-9" });
+	});
+
+	// The merge refuses a provisional target, so the picker must not offer one.
+	test("the merge picker asks only for real catalog parts, never this row", async () => {
+		queueData = makeQueue({ provisional: [provisionalRow()] });
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+
+		expect(lastTargetsOpts).toMatchObject({
+			excludeId: "item-1",
+			excludeProvisional: true,
+		});
 	});
 
 	// Reject needs a confirmation before it fires: the click destroys the row,
@@ -276,12 +348,30 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		queueData = makeQueue({ provisional: [provisionalRow()] });
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^Not a stock part/);
 
-		await userEvent.click(screen.getByRole("button", { name: "Reject this part" }));
+		// No input on this card, so the choice hands focus to the one action.
+		const reject = screen.getByRole("button", { name: "Reject part" });
+		expect(reject).toHaveFocus();
+		await userEvent.click(reject);
 		expect(mockReject).not.toHaveBeenCalled();
 
 		await userEvent.click(dialogButton("Reject this part?", "Reject"));
 		expect(mockReject).toHaveBeenCalledWith("item-1");
+	});
+
+	// Rejecting unlinks the item's lines server-side, so the card says where
+	// they go before the click.
+	test("the reject card says the lines go back to Unmapped names", async () => {
+		queueData = makeQueue({ provisional: [provisionalRow()] });
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+		await chooseVerdict(/^Not a stock part/);
+
+		const p = pane("Field Compressor");
+		expect(within(p).getByText(/a Merge, not a rejection/)).toBeInTheDocument();
+		expect(within(p).getByText(/2 lines \(.+\) billing it today go back to Unmapped names\./))
+			.toBeInTheDocument();
 	});
 
 	test("surfaces the server's refusal instead of failing silently", async () => {
@@ -293,8 +383,9 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		);
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
 
-		await userEvent.click(screen.getByRole("button", { name: "Adopt into catalog" }));
+		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		expect(
 			await screen.findByText(
@@ -333,10 +424,85 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		renderPage("?tab=detail");
 		await openRow(/Field Compressor/);
 
+		// Short form in the header, the reason beside the field that fills it.
+		expect(screen.getByText("Missing: cost · reorder point")).toBeInTheDocument();
+		await chooseVerdict(/^New part/);
 		expect(
 			screen.getByText(/every margin on this part reads 100%/)
 		).toBeInTheDocument();
 		expect(screen.getByText(/never reaches the forecast/)).toBeInTheDocument();
+	});
+
+	test("the new-part form shows every field, filled ones included, with nothing folded away", async () => {
+		queueData = makeQueue({
+			provisional: [provisionalRow({ cost: 12, low_stock_threshold: null })],
+		});
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+		expect(screen.getByText("Missing: reorder point")).toBeInTheDocument();
+		await chooseVerdict(/^New part/);
+
+		// A cost already on the part is shown, so nobody adopts a price they never saw.
+		expect(screen.getByLabelText("Cost per unit")).toHaveValue(12);
+		expect(screen.getByLabelText("Unit of measure")).toBeInTheDocument();
+		expect(screen.getByLabelText("Reorder point")).toBeInTheDocument();
+		expect(screen.getByLabelText("Warehouse qty now")).toBeInTheDocument();
+		expect(screen.getByLabelText("Location")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "More details" })).not.toBeInTheDocument();
+	});
+
+	test("lists vehicle stock as one line of evidence", async () => {
+		queueData = makeQueue({
+			provisional: [
+				provisionalRow({
+					vehicle_stocks: [
+						{
+							qty_on_hand: 3,
+							vehicle: { id: "v2", name: "Van 2" },
+						},
+						{
+							qty_on_hand: 1,
+							vehicle: { id: "v5", name: "Van 5" },
+						},
+					],
+				}),
+			],
+		});
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+
+		expect(
+			screen.getByText(/^On vehicles: Van 2 · 3 \S+, Van 5 · 1 \S+$/)
+		).toBeInTheDocument();
+	});
+
+	// Review Focus 5: a choice made on one row never carries onto the next.
+	test("j after choosing New part opens the next row on the default, focusing nothing", async () => {
+		queueData = makeQueue({
+			provisional: [
+				provisionalRow({ item_id: "a", name: "Field Compressor" }),
+				provisionalRow({ item_id: "b", name: "Desk Coil" }),
+			],
+		});
+		renderPage("?tab=detail");
+		await openRow(/Field Compressor/);
+		await chooseVerdict(/^New part/);
+		(document.activeElement as HTMLElement).blur();
+		expect(document.activeElement).toBe(document.body);
+
+		await userEvent.keyboard("j");
+
+		expect(
+			screen.getByRole("heading", { level: 2, name: "Desk Coil" })
+		).toBeInTheDocument();
+		expect(screen.getByRole("radio", { name: /^Already in catalog/ })).toHaveAttribute(
+			"aria-checked",
+			"true"
+		);
+		expect(
+			screen.queryByRole("button", { name: "Add to catalog" })
+		).not.toBeInTheDocument();
+		expect(document.activeElement).toBe(document.body);
 	});
 
 	test("every filter is a query param, so the browser never filters rows itself", () => {
@@ -359,7 +525,7 @@ describe("InventoryReconcilePage — unmapped verbs", () => {
 		await openRow(/Mystery Coil/);
 
 		await pickFromCombobox("Catalog item for Mystery Coil", /Contactor/);
-		await userEvent.click(screen.getByRole("button", { name: /^Map 3$/ }));
+		await userEvent.click(screen.getByRole("button", { name: "Point 3 lines at Contactor" }));
 
 		expect(mockApply).toHaveBeenCalledWith({
 			name: "Mystery Coil",
@@ -367,18 +533,31 @@ describe("InventoryReconcilePage — unmapped verbs", () => {
 		});
 	});
 
+	// Both cards share one apply mutation; a failed map on one card must not
+	// read as a failure of the other card's action.
+	test("a failed map stays on the card that fired it", async () => {
+		mockApply.mockRejectedValueOnce(new Error("Map refused"));
+		queueData = makeQueue({ unmapped: [unmappedRow()], unmapped_total: 1 });
+		renderPage();
+		await openRow(/Mystery Coil/);
+
+		await pickFromCombobox("Catalog item for Mystery Coil", /Contactor/);
+		await userEvent.click(screen.getByRole("button", { name: "Point 3 lines at Contactor" }));
+		expect(await screen.findByText("Map refused")).toBeInTheDocument();
+
+		await chooseVerdict(/^New part/);
+		expect(screen.queryByText("Map refused")).not.toBeInTheDocument();
+	});
+
 	test("the suggestion is shown as an item, not pre-loaded into the picker", async () => {
+		const match = {
+			inventory_item_id: "cat-1",
+			name: "Compressor 2T",
+			sku: "CMP-2T",
+			tier: "case_insensitive" as const,
+		};
 		queueData = makeQueue({
-			unmapped: [
-				unmappedRow({
-					match: {
-						inventory_item_id: "cat-1",
-						name: "Compressor 2T",
-						sku: "CMP-2T",
-						tier: "case_insensitive",
-					},
-				}),
-			],
+			unmapped: [unmappedRow({ match, suggestions: [match] })],
 			unmapped_total: 1,
 		});
 		renderPage();
@@ -389,8 +568,15 @@ describe("InventoryReconcilePage — unmapped verbs", () => {
 		// for a decision the dispatcher made themselves.
 		expect(screen.getByText("CMP-2T")).toBeInTheDocument();
 		expect(screen.getAllByText("Name match").length).toBeGreaterThan(0);
+		expect(screen.getByRole("radio", { name: /Compressor 2T/ })).not.toBeChecked();
+		expect(screen.getByRole("button", { name: "Point 3 lines here" })).toBeDisabled();
 
-		await userEvent.click(screen.getByRole("button", { name: /Accept & map 3/ }));
+		// Choosing it writes nothing; the one commit button names what it will do.
+		await userEvent.click(screen.getByRole("radio", { name: /Compressor 2T/ }));
+		expect(mockApply).not.toHaveBeenCalled();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Point 3 lines at Compressor 2T" })
+		);
 
 		expect(mockApply).toHaveBeenCalledWith({
 			name: "Mystery Coil",
@@ -404,7 +590,13 @@ describe("InventoryReconcilePage — unmapped verbs", () => {
 		renderPage();
 		await openRow(/Mystery Coil/);
 
-		await userEvent.click(screen.getByRole("button", { name: /Create as a new part/ }));
+		await userEvent.click(screen.getByRole("radio", { name: /^New part/ }));
+		expect(
+			screen.getByText("It lands in Needs detail until it has a cost and unit.")
+		).toBeInTheDocument();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Create part & point 3 lines" })
+		);
 
 		expect(mockCreateProvisional).toHaveBeenCalledWith({ name: "Mystery Coil" });
 		expect(mockApply).toHaveBeenCalledWith({
@@ -413,22 +605,72 @@ describe("InventoryReconcilePage — unmapped verbs", () => {
 		});
 	});
 
-	test("marking a name intentional is a verb of its own, and records the reason", async () => {
+	test("marking a name not stocked is a verb of its own, and records the reason", async () => {
 		queueData = makeQueue({ unmapped: [unmappedRow()], unmapped_total: 1 });
 		renderPage();
 		await openRow(/Mystery Coil/);
 
-		await userEvent.click(screen.getByRole("button", { name: /Mark intentional/ }));
+		await userEvent.click(screen.getByRole("radio", { name: /^Not a stock part/ }));
 		// The column existed and was always empty: nothing ever collected a reason.
 		await userEvent.type(
 			screen.getByLabelText("Reason this part is never stocked"),
 			"Sub's own material"
 		);
-		await userEvent.click(screen.getByRole("button", { name: "Mark intentional" }));
+		await userEvent.click(screen.getByRole("button", { name: "Mark not stocked" }));
 
 		expect(mockDismiss).toHaveBeenCalledWith({
 			name: "Mystery Coil",
 			reason: "Sub's own material",
+		});
+	});
+
+	test("suggestions sit under a labelled heading; the pane's one primary is the commit", async () => {
+		const exact = {
+			inventory_item_id: "cat-1",
+			name: "Compressor 2T",
+			sku: "CMP-2T",
+			tier: "exact" as const,
+		};
+		const similar = { ...exact, inventory_item_id: "cat-3", name: "Compressor 3T", tier: "similar" as const };
+		queueData = makeQueue({
+			unmapped: [unmappedRow({ match: exact, suggestions: [exact, similar] })],
+			unmapped_total: 1,
+		});
+		renderPage();
+		await openRow(/Mystery Coil/);
+
+		const group = screen.getByRole("group", { name: /Suggested matches/ });
+		expect(within(group).getAllByRole("radio")).toHaveLength(2);
+		// Even an exact hit waits for the dispatcher to choose it.
+		expect(within(group).getByRole("radio", { name: /Compressor 2T/ })).not.toBeChecked();
+		expect(screen.getByText("Or search the catalog")).toBeInTheDocument();
+
+		const commit = screen.getByRole("button", { name: "Point 3 lines here" });
+		expect(primaryButtons()).toEqual([commit]);
+	});
+
+	test("searching replaces a chosen suggestion, so only one part is ever picked", async () => {
+		const similar = {
+			inventory_item_id: "cat-1",
+			name: "Compressor 2T",
+			sku: "CMP-2T",
+			tier: "similar" as const,
+		};
+		queueData = makeQueue({
+			unmapped: [unmappedRow({ suggestions: [similar] })],
+			unmapped_total: 1,
+		});
+		renderPage();
+		await openRow(/Mystery Coil/);
+
+		await userEvent.click(screen.getByRole("radio", { name: /Compressor 2T/ }));
+		await pickFromCombobox("Catalog item for Mystery Coil", /Contactor/);
+
+		expect(screen.getByRole("radio", { name: /Compressor 2T/ })).not.toBeChecked();
+		await userEvent.click(screen.getByRole("button", { name: "Point 3 lines at Contactor" }));
+		expect(mockApply).toHaveBeenCalledWith({
+			name: "Mystery Coil",
+			inventory_item_id: "cat-2",
 		});
 	});
 
@@ -552,7 +794,7 @@ describe("InventoryReconcilePage — dismissed names", () => {
 		renderPage();
 		expect(lastQueryOpts).toMatchObject({ includeDismissed: false });
 
-		await userEvent.click(screen.getByRole("button", { name: /Marked intentional/ }));
+		await userEvent.click(screen.getByRole("button", { name: /Not stocked/ }));
 
 		expect(lastQueryOpts).toMatchObject({ includeDismissed: true });
 	});
@@ -573,6 +815,7 @@ describe("InventoryReconcilePage — dismissed names", () => {
 
 		// Both the row and the pane attribute the decision.
 		expect(screen.getAllByText(/Dana/)).toHaveLength(2);
+		expect(screen.getByText(/Marked not stocked by/)).toBeInTheDocument();
 		expect(screen.getByText("Never stocked")).toBeInTheDocument();
 		// Folded, so one decision covers every casing the lines were written in.
 		expect(lastLinesKey).toEqual({
@@ -584,6 +827,41 @@ describe("InventoryReconcilePage — dismissed names", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
 
 		expect(mockRestore).toHaveBeenCalledWith({ name: "trip charge" });
+	});
+});
+
+describe("TierChip", () => {
+	test("a similar-name tier reads 'Similar name' and is never the success style", () => {
+		render(<TierChip tier="similar" />);
+
+		const chip = screen.getByText("Similar name").closest("span");
+		expect(chip?.className).toContain("info");
+		expect(chip?.className).not.toContain("success");
+	});
+});
+
+describe("InventoryReconcilePage — list chip and hint", () => {
+	const similar = {
+		inventory_item_id: "cat-9",
+		name: "Compressor 2 Ton",
+		sku: "CMP-2TON",
+		tier: "similar" as const,
+	};
+
+	test("a Needs-detail row with a suggestion wears a Possible duplicate chip", () => {
+		queueData = makeQueue({ provisional: [provisionalRow({ suggestions: [similar] })] });
+		renderPage("?tab=detail");
+
+		const chip = screen.getByText("Possible duplicate").closest("span");
+		expect(chip?.className).toContain("info");
+	});
+
+	test("a Needs-detail row with no suggestion has no chip", () => {
+		queueData = makeQueue({ provisional: [provisionalRow()] });
+		renderPage("?tab=detail");
+
+		expect(screen.getByText(/Field Compressor/)).toBeInTheDocument();
+		expect(screen.queryByText("Possible duplicate")).not.toBeInTheDocument();
 	});
 });
 
