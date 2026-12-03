@@ -14,6 +14,10 @@ vi.mock("../../services/tax/taxResolver.js", () => ({
 vi.mock("../../services/appLogger.js", () => ({
 	log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
+vi.mock("../../services/quickbooksService.js", async (orig) => ({
+	...(await orig<typeof import("../../services/quickbooksService.js")>()),
+	readRealm: (stored: string) => stored,
+}));
 
 import { holdsKeptRate, recomputeDocumentTotals } from "../recomputeDocumentTotals.js";
 import { keptRateRef } from "../documentTaxPlan.js";

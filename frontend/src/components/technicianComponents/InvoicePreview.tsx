@@ -1,6 +1,7 @@
 ﻿import { CheckCircle2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { VisitLineItem } from "../../types/jobs";
+import { rateToPercentInput } from "../../lib/formatTax";
 
 interface InvoicePreviewProps {
 	lineItems: VisitLineItem[];
@@ -71,7 +72,7 @@ export default function InvoicePreview({
 						</div>
 						{taxRate > 0 && (
 							<div className="flex justify-between text-sm text-text-tertiary">
-								<span>{t("invoicePreview.tax", { rate: taxRate })}</span>
+								<span>{t("invoicePreview.tax", { rate: rateToPercentInput(taxRate) })}</span>
 								<span className="tabular-nums">${taxAmount.toFixed(2)}</span>
 							</div>
 						)}

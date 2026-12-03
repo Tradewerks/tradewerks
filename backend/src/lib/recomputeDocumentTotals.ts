@@ -31,6 +31,7 @@ import {
 	resolveLineItemTaxInputs,
 	type DocumentLineItemRaw,
 } from "./taxHelpers.js";
+import { readRealm } from "../services/quickbooksService.js";
 
 export type DocumentModel = "invoice" | "quote" | "job" | "job_visit";
 
@@ -161,15 +162,16 @@ export async function currentQbFingerprint(
 		where: { id: organizationId },
 		select: { qb_realm_id: true },
 	});
+	const realmId = org?.qb_realm_id ? readRealm(org.qb_realm_id) : "";
 	const inv = await tx.invoice.findFirst({
 		where: { id: invoiceId, organization_id: organizationId },
-		include: invoiceForQBInclude(org?.qb_realm_id ?? ""),
+		include: invoiceForQBInclude(realmId),
 	});
 	if (!inv) return null;
 	const withSnapshot = { ...inv, tax_snapshot: snapshot, discount_amount: discountAmount };
 	// An adoption only exists for a push made under AST, where the push sends the taxable
 	// stand-in; loading it the same way keeps the hashes equal.
-	const taxableItem = await loadTaxableItem(tx, organizationId, org?.qb_realm_id ?? "");
+	const taxableItem = await loadTaxableItem(tx, organizationId, realmId);
 	const { lines, shipAddr, clientExempt } = buildInvoicePayload(withSnapshot, taxableItem);
 	return qbPushFingerprint(lines, shipAddr, clientExempt);
 }

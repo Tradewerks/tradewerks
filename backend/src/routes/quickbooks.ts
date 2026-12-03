@@ -85,7 +85,8 @@ router.get("/connection", async (req, res, next) => {
 	try {
 		const orgId = req.user!.organization_id!;
 		const status = await getQBStatus(orgId);
-		res.json(createSuccessResponse(status));
+		// No realmId: Intuit requires it never reach the browser.
+		res.json(createSuccessResponse({ connected: status.connected }));
 	} catch (err) {
 		next(err);
 	}

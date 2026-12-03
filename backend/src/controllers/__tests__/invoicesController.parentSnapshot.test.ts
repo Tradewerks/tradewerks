@@ -40,6 +40,7 @@ vi.mock("../../services/qb/qbAstAuthority.js", () => ({ confirmQuickBooksTax: vi
 vi.mock("../../services/quickbooksService.js", () => ({
 	isQBConnected: vi.fn().mockResolvedValue(false),
 	getOrgRealmId: vi.fn(),
+	getQBStatus: vi.fn().mockResolvedValue({ connected: true, realmId: "r1" }),
 }));
 vi.mock("../../services/disputeService.js", () => ({
 	openDisputeStatusChangeRefusal: vi.fn().mockResolvedValue(null),
@@ -82,5 +83,17 @@ describe("getInvoiceDetail parent_tax_snapshot", () => {
 		mockDb.job.findFirst.mockResolvedValue(null);
 		const detail = await getInvoiceDetail("inv1", "org1");
 		expect(detail?.parent_tax_snapshot).toBeNull();
+	});
+});
+
+describe("getInvoiceDetail qb_current_realm", () => {
+	it("compares account_id to the connected realm and never returns account_id", async () => {
+		mockDb.invoice.findFirst.mockResolvedValue({ ...invoice, account_id: "r1" });
+		const same = await getInvoiceDetail("inv1", "org1");
+		expect(same?.qb_current_realm).toBe(true);
+		expect(same).not.toHaveProperty("account_id");
+
+		mockDb.invoice.findFirst.mockResolvedValue({ ...invoice, account_id: "old-realm" });
+		expect((await getInvoiceDetail("inv1", "org1"))?.qb_current_realm).toBe(false);
 	});
 });

@@ -29,7 +29,7 @@ vi.mock("../../../hooks/useClients", () => ({
 	useClientByIdQuery: () => ({ data: undefined }),
 }));
 vi.mock("../../../hooks/useQuickbooks", () => ({
-	useQBStatusQuery: () => ({ data: { connected: true, realmId: "realm-1" } }),
+	useQBStatusQuery: () => ({ data: { connected: true } }),
 }));
 vi.mock("../../../hooks/usePermission", () => ({ usePermission: () => true }));
 vi.mock("../../../components/reports/PageReportButton", () => ({ default: () => null }));
@@ -46,7 +46,7 @@ const mk = (n: string, extra: Record<string, unknown>) =>
 		status: "Issued",
 		client_id: "c1",
 		client: { id: "c1", name: `Client ${n}` },
-		account_id: "realm-1",
+		qb_current_realm: true,
 		total: 10,
 		amount_paid: 0,
 		balance_due: 10,

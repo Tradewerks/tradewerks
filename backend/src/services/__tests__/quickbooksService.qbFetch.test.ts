@@ -20,7 +20,7 @@ describe("qbFetch", () => {
 		sdb.organization.findUnique.mockResolvedValue({
 			qb_access_token: encryptSecret("tok", key),
 			qb_refresh_token: encryptSecret("ref", key),
-			qb_realm_id: "realm1",
+			qb_realm_id: encryptSecret("realm1", key),
 			qb_token_expires_at: new Date(Date.now() + 60 * 60 * 1000),
 		});
 		fetchMock.mockReset();

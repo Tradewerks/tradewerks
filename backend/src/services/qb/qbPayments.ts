@@ -184,8 +184,10 @@ async function doPushPaymentToQB(paymentId: string, organizationId: string) {
     const accountId = await getOrgRealmId(organizationId);
     let payment = await sdb.invoice_payment.findFirst({
         where: { id: paymentId },
+        omit: { account_id: false },
         include: {
             invoice: {
+                omit: { account_id: false },
                 include: {
                     client: {
                         include: { client_external_mapping: { where: { provider: "quickbooks", account_id: accountId } } }
@@ -208,8 +210,10 @@ async function doPushPaymentToQB(paymentId: string, organizationId: string) {
         await pushInvoice(payment.invoice.id, organizationId);
         const updatedPayment = await sdb.invoice_payment.findFirst({
             where: { id: paymentId },
+            omit: { account_id: false },
             include: {
                 invoice: {
+                    omit: { account_id: false },
                     include: {
                         client: {
                             include: { client_external_mapping: { where: { provider: "quickbooks", account_id: accountId } } }
@@ -305,7 +309,7 @@ async function doPushPaymentToQB(paymentId: string, organizationId: string) {
         external_id: result.Payment.Id,
         entity_type: "payment",
         action: "create",
-        payload: result.Payment,
+        payload: { qbPaymentId: result.Payment.Id },
         organization_id: organizationId
     });
 }
@@ -758,7 +762,7 @@ export async function qbPaymentMethodId(orgId: string, method: string | null) {
             external_id: newPaymentMethod.PaymentMethod.Id,
             entity_type: "payment.method",
             action: "create",
-            payload: newPaymentMethod.PaymentMethod,
+            payload: { qbPaymentMethodId: newPaymentMethod.PaymentMethod.Id },
             organization_id: orgId
         });
 

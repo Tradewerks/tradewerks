@@ -38,7 +38,7 @@ const invoice = (n: number, status = "Issued") => ({
 	amount_paid: "0.00",
 	balance_due: "10.00",
 	qb_sync_status: "synced",
-	account_id: null,
+	qb_current_realm: false,
 });
 
 const pageOf = (params: ListParams, rows: unknown[]): PagedResult<unknown> => ({

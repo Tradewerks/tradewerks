@@ -71,7 +71,7 @@ export function EntityBreakdown({ counts }: { counts: LinkageAudit["counts"] }) 
 	if (gaps.length === 0) return null;
 
 	return (
-		<div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface px-3 py-1.5">
+		<div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface px-3 py-1.5 short:py-1">
 			<span className={COL_LABEL}>Gap by document</span>
 			{gaps.map((c) => (
 				<span key={c.entity} className="text-[11px] text-text-muted">

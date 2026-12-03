@@ -5,7 +5,7 @@ import ZapierSection from "../zapier/ZapierSection";
 import QuickBooksUnsyncedCard from "./QuickBooksUnsyncedCard";
 import { usePermission } from "../../hooks/usePermission";
 import { useQBStatusQuery } from "../../hooks/useQuickbooks";
-import { QUICKBOOKS_ENABLED } from "../../config/features";
+import { QUICKBOOKS_ENABLED, ZAPIER_EMBED_CLIENT_ID } from "../../config/features";
 
 const INTEGRATIONS = [
 	{
@@ -67,10 +67,12 @@ export default function IntegrationSection() {
 			{/* Integration Cards */}
 			<div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]">
 				{INTEGRATIONS.map((int) => {
-                    // Will need to change once more integrations with connections are added
+					// Will need to change once more integrations with connections are added
 					const connected = int.id === "quickbooks" && qbConnected;
-						// QuickBooks temporarily disabled (see config/features)
-						const qbUnavailable = int.id === "quickbooks" && !QUICKBOOKS_ENABLED;
+					// See config/features
+					const unavailable =
+						(int.id === "quickbooks" && !QUICKBOOKS_ENABLED) ||
+						(int.id === "zapier" && !ZAPIER_EMBED_CLIENT_ID);
 
 					return (
 						<button
@@ -93,8 +95,10 @@ export default function IntegrationSection() {
 									/>
 									{int.label}
 								</span>
-								{qbUnavailable || int.kind !== "connection" ? (
+								{unavailable ? (
 									<StatusBadge tone="error">Unavailable</StatusBadge>
+								) : int.kind !== "connection" ? (
+									<StatusBadge tone="info">Available</StatusBadge>
 								) : connected ? (
 									<StatusBadge tone="success" dot>
 										Connected
@@ -107,7 +111,7 @@ export default function IntegrationSection() {
 							</div>
 							<p className="text-sm text-text-muted leading-relaxed flex-1">{int.desc}</p>
 							<span className="text-[12.5px] font-semibold text-primary-text">
-								{qbUnavailable
+								{unavailable
 									? "Unavailable"
 									: int.kind === "connection"
 										? connected

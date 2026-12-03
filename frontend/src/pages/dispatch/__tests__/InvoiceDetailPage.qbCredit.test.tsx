@@ -24,7 +24,7 @@ vi.mock("../../../hooks/useDisputes", () => ({
 	useDisputesQuery: () => ({ data: undefined, isError: false }),
 }));
 vi.mock("../../../hooks/useQuickbooks", () => ({
-	useQBStatusQuery: () => ({ data: { connected: true, realmId: "realm-1" } }),
+	useQBStatusQuery: () => ({ data: { connected: true } }),
 	useQBInvoiceSyncMutation: () => syncMutation,
 	useQBInvoiceEmailMutation: () => idle,
 	useMarkQbReconciledMutation: () => reconcileMutation,
@@ -48,7 +48,7 @@ const base = {
 	status: "Issued",
 	client_id: "c1",
 	client: { id: "c1", name: "Acme", contacts: [] },
-	account_id: "realm-1",
+	qb_current_realm: true,
 	subtotal: 0,
 	tax_amount: 0,
 	total: 0,

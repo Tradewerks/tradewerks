@@ -208,55 +208,65 @@ export default function InventoryReconcilePage() {
 
 	return (
 		<div data-page-width="full" className="flex flex-col gap-3 lg:h-full lg:min-h-0">
-			<div className="lg:shrink-0">
-				<PageHeader title="Reconcile Parts" />
-			</div>
+			{/* Short screens: title and KPIs share one row so the panes below get the height. */}
+			<div className="flex flex-col gap-3 lg:shrink-0 short:flex-row short:items-center">
+				<div className="short:shrink-0 short:[&>div]:mb-0">
+					<PageHeader title="Reconcile Parts" />
+				</div>
 
-			<div className="grid grid-cols-2 gap-3 lg:shrink-0 lg:grid-cols-4">
-				<StatCard
-					dense
-					label="Catalog coverage"
-					// 100% of nothing is not coverage; it is an org with no material
-					// billing yet, and the old strip reported that as a pass.
-					value={
-						!coverage || coverage.total === 0
-							? "—"
-							: `${coverage.pct}%`
-					}
-					hint={
-						coverage && coverage.total > 0
-							? `of ${coverage.total.toLocaleString()} material lines`
-							: "No material lines yet"
-					}
-					tone={
-						!coverage || coverage.total === 0
-							? undefined
-							: coverage.pct < 75
-								? "error"
-								: coverage.pct < 90
-									? "warning"
-									: undefined
-					}
-				/>
-				<StatCard
-					dense
-					label="Billed off-catalog"
-					value={queue ? moneyRound(openValue) : "—"}
-					hint="Through parts the catalog can't deduct"
-					tone={openValue > 0 ? "warning" : undefined}
-				/>
-				<StatCard
-					dense
-					label="Unmapped names"
-					value={queue ? String(queue.unmapped_total) : "—"}
-					hint="Lines pointing at no catalog item"
-				/>
-				<StatCard
-					dense
-					label="Needs detail"
-					value={queue ? String(queue.provisional_total) : "—"}
-					hint="Items with no cost basis or unit"
-				/>
+				<div className="grid grid-cols-2 gap-3 lg:grid-cols-4 short:ml-auto short:flex short:gap-2">
+					<StatCard
+						dense
+						label="Catalog coverage"
+						// 100% of nothing is not coverage; it is an org with no material
+						// billing yet, and the old strip reported that as a pass.
+						value={
+							!coverage || coverage.total === 0
+								? "—"
+								: `${coverage.pct}%`
+						}
+						hint={
+							coverage && coverage.total > 0
+								? `of ${coverage.total.toLocaleString()} material lines`
+								: "No material lines yet"
+						}
+						tone={
+							!coverage || coverage.total === 0
+								? undefined
+								: coverage.pct < 75
+									? "error"
+									: coverage.pct < 90
+										? "warning"
+										: undefined
+						}
+					/>
+					<StatCard
+						dense
+						label="Billed off-catalog"
+						value={queue ? moneyRound(openValue) : "—"}
+						hint="Through parts the catalog can't deduct"
+						tone={openValue > 0 ? "warning" : undefined}
+					/>
+					<StatCard
+						dense
+						label="Unmapped names"
+						value={queue ? String(queue.unmapped_total) : "—"}
+						hint="Lines pointing at no catalog item"
+						// Same number as the tab badge, which carries it wherever the strip would cost a row.
+						className="max-lg:hidden short:hidden!"
+					/>
+					<StatCard
+						dense
+						label="Needs detail"
+						value={
+							queue
+								? String(queue.provisional_total)
+								: "—"
+						}
+						hint="Items with no cost basis or unit"
+						className="max-lg:hidden short:hidden!"
+					/>
+				</div>
 			</div>
 
 			{/* Fill contract: the page root is h-full of the layout scroller; this box takes the rest. */}
@@ -296,7 +306,9 @@ export default function InventoryReconcilePage() {
 							provisional={provisional}
 							dismissed={dismissed}
 							unmappedTotal={queue?.unmapped_total ?? 0}
-							provisionalTotal={queue?.provisional_total ?? 0}
+							provisionalTotal={
+								queue?.provisional_total ?? 0
+							}
 							isLoading={isLoading}
 							isError={isError}
 							selectedKey={selectedKey}

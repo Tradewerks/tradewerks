@@ -65,6 +65,7 @@ import { isClientMessage } from "../types/responses.js";
 import { priority as Priority, quote_status as QuoteStatus } from "../../generated/prisma/enums.js";
 import { type ListSpec, type ParsedList } from "../lib/listQuery.js";
 import { andOfOrs, containsInsensitive, enumListParam, singleParam } from "../lib/listSearch.js";
+import { jobAssignedWhere } from "../lib/assignedScope.js";
 
 // Matches the frontend's isQuoteEditable.
 const EDITABLE_QUOTE_STATUSES: ReadonlySet<string> = new Set(["Draft", "Issued", "Sent", "Viewed"]);
@@ -238,10 +239,11 @@ export const getAllQuotes = async (organizationId: string) => {
  * `lineage`, so resolving the two recursive CTEs here made every send pay for
  * a value nobody uses. getQuoteDetail adds it.
  */
-export const getQuoteById = async (quoteId: string, organizationId: string) => {
+export const getQuoteById = async (quoteId: string, organizationId: string, techId?: string) => {
 	const sdb = getScopedDb(organizationId);
+	const where = techId ? { id: quoteId, job: jobAssignedWhere(techId) } : { id: quoteId };
 	return await sdb.quote.findFirst({
-		where: { id: quoteId },
+		where,
 		include: quoteDetailInclude,
 	});
 };
@@ -250,9 +252,12 @@ export const getQuoteById = async (quoteId: string, organizationId: string) => {
 export const getQuoteDetail = async (
 	quoteId: string,
 	organizationId: string,
+	techId?: string,
 ) => {
-	const quote = await getQuoteById(quoteId, organizationId);
+	const quote = await getQuoteById(quoteId, organizationId, techId);
 	if (!quote) return null;
+	// remove unnecessary notes for techs
+	if (techId) (quote as { notes?: unknown }).notes = [];
 	// A walk, not a join — kept out of the include so it is paid for only here.
 	const lineage = await resolveDocumentLineage(
 		"quote",

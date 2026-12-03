@@ -33,7 +33,7 @@ vi.mock("../qb/qbConnectTaxGuard.js", async (orig) => ({
 	notifyTaxCodeNeeds,
 }));
 
-import { handleCallback, handleCallbackRequest, getValidToken } from "../quickbooksService.js";
+import { handleCallback, handleCallbackRequest, getValidToken, realmHash, readRealm } from "../quickbooksService.js";
 import { signQbOAuthState } from "../qb/qbOAuthState.js";
 
 process.env.JWT_ACCESS_SECRET = "test-access-secret";
@@ -60,7 +60,7 @@ describe("handleCallback tax code guard", () => {
 		orgFindUnique.mockResolvedValue({ qb_tax_codes_realm_id: "r1", qb_passthrough_tax_code_id: "7" });
 		await handleCallback("https://x/cb?code=c", "org-1", "r2");
 		const data = orgUpdate.mock.calls[0][0].data;
-		expect(data).toMatchObject({ qb_realm_id: "r2", qb_tax_codes_realm_id: "r2", qb_passthrough_tax_code_id: null });
+		expect(data).toMatchObject({ qb_realm_id_hash: realmHash("r2"), qb_tax_codes_realm_id: "r2", qb_passthrough_tax_code_id: null });
 		expect(groupUpdateMany).toHaveBeenCalledWith({
 			where: { organization_id: "org-1", qb_tax_code_id: { not: null } },
 			data: { qb_tax_code_id: null },
@@ -118,12 +118,16 @@ describe("handleCallbackRequest state check", () => {
 });
 
 describe("token encryption", () => {
-	it("stores tokens encrypted and hands out plain ones through connect, refresh and reuse", async () => {
+	it("stores tokens and realm encrypted and hands out plain ones through connect, refresh and reuse", async () => {
 		orgFindUnique.mockResolvedValue({ qb_tax_codes_realm_id: null, qb_passthrough_tax_code_id: null });
 		await handleCallback("https://x/cb?code=c", "org-1", "r1");
 		const saved = orgUpdate.mock.calls[0][0].data;
 		expect(saved.qb_access_token).toMatch(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
 		expect(saved.qb_refresh_token).toMatch(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
+		expect(saved.qb_realm_id).toMatch(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
+		expect(readRealm(saved.qb_realm_id)).toBe("r1");
+		expect(saved.qb_realm_id_hash).toMatch(/^[0-9a-f]{64}$/);
+		expect(saved.qb_realm_id_hash).toBe(realmHash("r1"));
 
 		// Expired access token: getValidToken must refresh with the plain refresh token.
 		orgUpdate.mockClear();
@@ -131,7 +135,7 @@ describe("token encryption", () => {
 			qb_access_token: saved.qb_access_token,
 			qb_refresh_token: saved.qb_refresh_token,
 			qb_token_expires_at: new Date(0),
-			qb_realm_id: "r1",
+			qb_realm_id: saved.qb_realm_id,
 		});
 		refreshUsingToken.mockResolvedValue({
 			getJson: () => ({ access_token: "a2", refresh_token: "r2", expires_in: 3600 }),
@@ -147,7 +151,7 @@ describe("token encryption", () => {
 			qb_access_token: refreshed.qb_access_token,
 			qb_refresh_token: refreshed.qb_refresh_token,
 			qb_token_expires_at: new Date(Date.now() + 3600_000),
-			qb_realm_id: "r1",
+			qb_realm_id: saved.qb_realm_id,
 		});
 		expect(await getValidToken("org-1")).toEqual({ accessToken: "a2", realmId: "r1" });
 	});

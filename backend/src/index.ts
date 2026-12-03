@@ -238,42 +238,20 @@ const verifyToken = async (req: Request, res: Response, next: NextFunction) => {
 	next();
 };
 
-// replaced with role based permissions, keeping in case its needed at a future date
-/*const requireRole = (...roles: string[]) => {
-	return (req: Request, res: Response, next: NextFunction) => {
-		if (!req.user) {
-			return res
-				.status(401)
-				.json(
-					createErrorResponse(
-						ErrorCodes.INVALID_TOKEN,
-						"Not authenticated",
-					),
-				);
-		}
-		// adds admin permissions to dispatchers since they have the same UI access
-		const effective = roles.includes("dispatcher")
-			? [...roles, "admin"]
-			: roles;
-		if (!effective.includes(req.user.role)) {
-			return res
-				.status(403)
-				.json(
-					createErrorResponse(
-						ErrorCodes.FORBIDDEN,
-						"Insufficient permissions",
-					),
-				);
-		}
-		next();
-	};
-};*/
-
 // ============================================
 // APP SETUP
 // ============================================
 
 const app = express();
+// Intuit security requirements: no framework banner, no caching of API responses.
+// Routes that set their own Cache-Control (SSE, public links) run later and override it.
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+	res.setHeader("Cache-Control", "no-store, no-cache");
+	if (process.env.NODE_ENV === "production")
+		res.setHeader("Strict-Transport-Security", "max-age=86400");
+	next();
+});
 const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
 if (trustProxy !== undefined) app.set("trust proxy", trustProxy);
 const proxyWarning = platformProxyWarning(process.env);

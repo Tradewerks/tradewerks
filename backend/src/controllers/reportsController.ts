@@ -2233,7 +2233,7 @@ const invoicesBaseWhere = (
 	};
 };
 
-const mapInvoiceRaw = (invoice: Prisma.invoiceGetPayload<{ include: typeof INVOICES_INCLUDE }>) => {
+const mapInvoiceRaw = (invoice: Prisma.invoiceGetPayload<{ include: typeof INVOICES_INCLUDE; omit: { account_id: true } }>) => {
 	const balanceDue = Number(invoice.balance_due);
 	const dueDate = invoice.due_date;
 	const now = Date.now();
@@ -3295,7 +3295,7 @@ const paymentsBaseWhere = (
 };
 
 const mapPaymentRaw = (
-	p: Prisma.invoice_paymentGetPayload<{ include: typeof PAYMENTS_INCLUDE }>,
+	p: Prisma.invoice_paymentGetPayload<{ include: typeof PAYMENTS_INCLUDE; omit: { account_id: true } }>,
 ) => ({
 	paymentId: p.id,
 	paidAt: p.paid_at,

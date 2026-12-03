@@ -489,6 +489,7 @@ model organization {
 
   // quickbooks integration fields
   qb_realm_id           String?
+  qb_realm_id_hash      String?
   qb_access_token       String?
   qb_refresh_token      String?
   qb_token_expires_at   DateTime?

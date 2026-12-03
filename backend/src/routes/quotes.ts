@@ -38,7 +38,7 @@ import { logActivity } from "../services/logger.js";
 import { onQuoteSent } from "../services/followupTriggers.js";
 import { getUserContext } from "../lib/context.js";
 import * as quoteNotesController from "../controllers/quoteNotesController.js";
-import { requirePermission } from "../lib/requirePermissions.js";
+import { hasPermission, requireAnyPermission, requirePermission } from "../lib/requirePermissions.js";
 import { markLegacyList, parseListQuery, sendList, sendListError } from "../lib/listQuery.js";
 import { acknowledgeTaxReviewRoute } from "./tax.js";
 import {
@@ -80,11 +80,12 @@ router.get("/", requirePermission("view_quotes"), async (req, res, next) => {
 	}
 });
 
-router.get("/:id", requirePermission("view_quotes"), async (req, res, next) => {
+router.get("/:id", requireAnyPermission("view_quotes", "view_assigned_jobs"), async (req, res, next) => {
 	try {
 		const id = req.params.id as string;
 		const orgId = req.user!.organization_id as string;
-		const quote = await getQuoteDetail(id, orgId);
+		const techId = hasPermission(req, "view_quotes") ? undefined : (req.user!.uid as string);
+		const quote = await getQuoteDetail(id, orgId, techId);
 
 		if (!quote) {
 			return res

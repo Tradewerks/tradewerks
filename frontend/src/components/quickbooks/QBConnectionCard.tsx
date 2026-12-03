@@ -37,9 +37,6 @@ export default function QBConnectionCard() {
 						<CheckCircle2 size={15} className="text-success-text flex-shrink-0" />
 						<div>
 							<p className="text-sm font-medium text-text-primary">Connected</p>
-							{qbStatus.realmId && (
-								<p className="text-xs text-text-muted">Realm ID: {qbStatus.realmId}</p>
-							)}
 						</div>
 					</div>
 					{canManage && (

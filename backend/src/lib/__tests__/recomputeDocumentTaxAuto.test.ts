@@ -15,6 +15,10 @@ const { logError } = vi.hoisted(() => ({ logError: vi.fn() }));
 vi.mock("../../services/appLogger.js", () => ({
 	log: { error: logError, warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
+vi.mock("../../services/quickbooksService.js", async (orig) => ({
+	...(await orig<typeof import("../../services/quickbooksService.js")>()),
+	readRealm: (stored: string) => stored,
+}));
 
 import {
 	lockDocumentTaxSnapshot,

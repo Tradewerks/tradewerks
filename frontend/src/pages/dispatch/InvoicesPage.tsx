@@ -25,11 +25,9 @@ import { parseDateRangeFromParams } from "../../util/dateRangeUtils";
 import PageHeader from "../../components/ui/PageHeader";
 import { useMultiSearch } from "../../hooks/useMultiSearch";
 import { usePermission } from "../../hooks/usePermission";
-import { useQBStatusQuery } from "../../hooks/useQuickbooks";
 import PageReportButton from "../../components/reports/PageReportButton";
 import PageReportKpis from "../../components/reports/PageReportKpis";
 import { usePageReport } from "../../components/reports/usePageReport";
-import { isCurrentQbRealm } from "../../lib/qbRealm";
 
 const invoiceStatusOptions = InvoiceStatusValues.map((s) => ({
 	value: s,
@@ -109,7 +107,6 @@ export default function InvoicesPage() {
 	const countText = (n: number | undefined) =>
 		n === undefined ? (summaryError ? "Couldn't load" : "—") : `${n} invoices`;
 	const { data: filterClient } = useClientByIdQuery(clientFilter ?? "");
-	const { data: qbStatus } = useQBStatusQuery();
 
 	// Open create modal if navigated to /new (legacy link compat)
 	useEffect(() => {
@@ -205,14 +202,14 @@ export default function InvoicesPage() {
 					_isOverdue: overdue,
 					_qbTaxMismatch:
 						inv.qb_sync_status === "tax_mismatch" &&
-						isCurrentQbRealm(inv.account_id, qbStatus),
+						inv.qb_current_realm,
 					_qbDiverged:
-						!!inv.qb_diverged_at && isCurrentQbRealm(inv.account_id, qbStatus),
+						!!inv.qb_diverged_at && inv.qb_current_realm,
 					_qbFailed:
-						inv.qb_sync_status === "failed" && isCurrentQbRealm(inv.account_id, qbStatus),
+						inv.qb_sync_status === "failed" && inv.qb_current_realm,
 				};
 			}),
-		[data, qbStatus]
+		[data]
 	);
 
 	const removeClientFilter = () => {
