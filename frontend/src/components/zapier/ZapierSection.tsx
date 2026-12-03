@@ -1,7 +1,6 @@
 import { usePermission } from "../../hooks/usePermission";
 import ZapierWorkflowEmbed from "./ZapierWorkflowEmbed";
-
-const CLIENT_ID = import.meta.env.VITE_ZAPIER_EMBED_CLIENT_ID as string | undefined;
+import { ZAPIER_EMBED_CLIENT_ID as CLIENT_ID } from "../../config/features";
 
 export default function ZapierSection() {
 	const MANAGE_ORGANIZATION = usePermission("manage_organization");

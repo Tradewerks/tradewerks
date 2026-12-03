@@ -1,31 +1,25 @@
-import { useEffect } from "react";
 import { useAuthStore } from "../../auth/authStore";
 import { useResolvedTheme } from "../../hooks/useApplyTheme";
+import { ZAPIER_EMBED_CLIENT_ID as CLIENT_ID } from "../../config/features";
 
-// replace when zapier app is public
-const SDK_URL = "https://zapier.com/partner/embed/workflow-element/sdk.js";
-const CLIENT_ID = import.meta.env.VITE_ZAPIER_EMBED_CLIENT_ID as string | undefined;
+const SDK = "https://cdn.zapier.com/packages/partner-sdk/v0/zapier-elements/zapier-elements";
 
 export default function ZapierWorkflowEmbed() {
 	const theme = useResolvedTheme();
 	const name = useAuthStore((state) => state.user?.name ?? "User");
 	const [first, ...rest] = name.split(" ");
 
-	useEffect(() => {
-		if (document.getElementById("zapier-workflow-sdk")) return;
-		const s = document.createElement("script");
-		s.type = "module";
-		s.id = "zapier-workflow-sdk";
-		s.src = SDK_URL;
-		document.head.appendChild(s);
-	}, []);
-
+	// async + precedence: React 19 hoists both into <head> once
 	return (
-		<zapier-workflow
-			client-id={CLIENT_ID}
-			theme={theme}
-			sign-up-first-name={first}
-			sign-up-last-name={rest.join(" ")}
-		/>
+		<>
+			<script type="module" async src={`${SDK}.esm.js`} />
+			<link rel="stylesheet" precedence="default" href={`${SDK}.css`} />
+			<zapier-workflow
+				client-id={CLIENT_ID}
+				theme={theme}
+				sign-up-first-name={first}
+				sign-up-last-name={rest.join(" ")}
+			/>
+		</>
 	);
 }
