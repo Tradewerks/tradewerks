@@ -27,7 +27,7 @@ vi.mock("../../../controllers/notificationsController.js", () => ({
 }));
 
 import { db } from "../../../db.js";
-import { consumeQuota, getUsageSummary, periodStart } from "../quota.js";
+import { consumeQuota, getUsageSummary, periodStart, releaseQuota } from "../quota.js";
 
 describe("periodStart", () => {
 	it("is the first of the UTC month", () => {
@@ -89,6 +89,23 @@ describe.runIf(DB_URL)("consumeQuota against Postgres", () => {
 	it("a missing limit key is unlimited", async () => {
 		const r = await consumeQuota(`${org}-missing`, "tax_lookups_month");
 		expect(r).toEqual({ allowed: true, used: 1, limit: null });
+	});
+
+	it("releasing a claim gives the unit back, so the next call fits again", async () => {
+		limits.receipt_scans_month = 1;
+		const o = `${org}-release`;
+		expect((await consumeQuota(o, "receipt_scans_month")).allowed).toBe(true);
+		expect((await consumeQuota(o, "receipt_scans_month")).allowed).toBe(false);
+		await releaseQuota(o, "receipt_scans_month");
+		expect((await consumeQuota(o, "receipt_scans_month")).allowed).toBe(true);
+	});
+
+	it("never takes a count below zero", async () => {
+		const o = `${org}-release-floor`;
+		await consumeQuota(o, "receipt_scans_month");
+		await releaseQuota(o, "receipt_scans_month", 5);
+		const row = await db.usage_counter.findFirst({ where: { organization_id: o } });
+		expect(row?.count).toBe(0);
 	});
 
 	it("a refused call leaves the count unchanged and reports it", async () => {

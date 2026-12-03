@@ -44,10 +44,21 @@ vi.mock("../receiptCapture", () => ({
 
 // The camera is not what this is about: the stub hands the shot straight over.
 vi.mock("../ReceiptScanner", () => ({
-	default: ({ onAccept }: { onAccept: (f: File) => void | Promise<void> }) => (
-		<button type="button" onClick={() => void onAccept(photo())}>
-			stub-accept
-		</button>
+	default: ({
+		onAccept,
+		onClose,
+	}: {
+		onAccept: (f: File) => void | Promise<void>;
+		onClose: () => void;
+	}) => (
+		<>
+			<button type="button" onClick={() => void Promise.resolve(onAccept(photo())).catch(() => undefined)}>
+				stub-accept
+			</button>
+			<button type="button" onClick={onClose}>
+				stub-close
+			</button>
+		</>
 	),
 }));
 
@@ -134,5 +145,54 @@ describe("changing the job after a failed upload", () => {
 			)
 		);
 		expect(screen.queryByText(/cleanup failed/i)).toBeNull();
+	});
+});
+
+// A draft whose photo never landed is an empty row on the tech's list and on
+// dispatch's queue, reading as an abandoned purchase.
+describe("walking away after a failed upload", () => {
+	test("Cancel on the job question removes the draft it created", async () => {
+		uploadMutate.mockRejectedValueOnce(new Error("offline"));
+		const user = await openJobChooser();
+		await user.click(screen.getByRole("button", { name: /job a/i }));
+		await screen.findByText("offline");
+		await user.click(screen.getByRole("button", { name: /cancel/i }));
+		await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith("fp-job-a"));
+	});
+
+	test("closing the camera on a visit removes the draft it created", async () => {
+		uploadMutate.mockRejectedValueOnce(new Error("offline"));
+		const user = userEvent.setup();
+		render(
+			<MemoryRouter>
+				<StartPurchaseButton job={{ id: "job-a", visitId: "visit-a" }} />
+			</MemoryRouter>
+		);
+		await user.click(screen.getByRole("button", { name: /record a field purchase/i }));
+		await user.click(screen.getByRole("button", { name: "stub-accept" }));
+		await waitFor(() => expect(uploadMutate).toHaveBeenCalled());
+		await user.click(screen.getByRole("button", { name: "stub-close" }));
+		await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith("fp-job-a"));
+	});
+
+	test("never deletes a purchase whose photo landed", async () => {
+		const user = userEvent.setup();
+		render(
+			<MemoryRouter>
+				<StartPurchaseButton job={{ id: "job-a", visitId: "visit-a" }} />
+			</MemoryRouter>
+		);
+		await user.click(screen.getByRole("button", { name: /record a field purchase/i }));
+		await user.click(screen.getByRole("button", { name: "stub-accept" }));
+		await waitFor(() => expect(uploadMutate).toHaveBeenCalled());
+		await user.click(screen.getByRole("button", { name: /record a field purchase/i }));
+		await user.click(screen.getByRole("button", { name: "stub-close" }));
+		expect(deleteMutate).not.toHaveBeenCalled();
+	});
+
+	test("Cancel before anything was created deletes nothing", async () => {
+		const user = await openJobChooser();
+		await user.click(screen.getByRole("button", { name: /cancel/i }));
+		expect(deleteMutate).not.toHaveBeenCalled();
 	});
 });

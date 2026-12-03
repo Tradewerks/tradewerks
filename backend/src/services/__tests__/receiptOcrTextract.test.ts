@@ -1212,27 +1212,28 @@ describe("Textract failure classification and throttling", () => {
 	});
 
 	it.each([
-		["ThrottlingException", {}, "throttled"],
-		["ProvisionedThroughputExceededException", {}, "throttled"],
-		["LimitExceededException", {}, "throttled"],
-		["TimeoutError", {}, "timeout"],
-		["AbortError", {}, "timeout"],
-		["InternalServerError", { $fault: "server" }, "unavailable"],
-		["ServiceUnavailable", { $metadata: { httpStatusCode: 503 } }, "unavailable"],
-		["Error", { code: "ECONNRESET" }, "unavailable"],
-		["AccessDeniedException", {}, "final"],
-		["InvalidSignatureException", {}, "final"],
-		["BadDocumentException", {}, "final"],
-		["UnsupportedDocumentException", {}, "final"],
-		["DocumentTooLargeException", {}, "final"],
-		["SomethingNew", {}, "final"],
-	] as const)("classifies %s as %s", async (name, extra, kind) => {
+		["ThrottlingException", {}, "throttled", "provider_busy"],
+		["ProvisionedThroughputExceededException", {}, "throttled", "provider_busy"],
+		["LimitExceededException", {}, "throttled", "provider_busy"],
+		["TimeoutError", {}, "timeout", "provider_busy"],
+		["AbortError", {}, "timeout", "provider_busy"],
+		["InternalServerError", { $fault: "server" }, "unavailable", "provider_busy"],
+		["ServiceUnavailable", { $metadata: { httpStatusCode: 503 } }, "unavailable", "provider_busy"],
+		["Error", { code: "ECONNRESET" }, "unavailable", "provider_busy"],
+		["AccessDeniedException", {}, "final", "not_configured"],
+		["InvalidSignatureException", {}, "final", "not_configured"],
+		["BadDocumentException", {}, "final", "unsupported_image"],
+		["UnsupportedDocumentException", {}, "final", "unsupported_image"],
+		["DocumentTooLargeException", {}, "final", "too_large"],
+		["SomethingNew", {}, "final", "unreadable"],
+	] as const)("classifies %s (extra %o) as %s with code %s", async (name, extra, kind, code) => {
 		vi.spyOn(TextractClient.prototype, "send").mockRejectedValue(
 			Object.assign(new Error("x"), { name }, extra),
 		);
 		const err = await extractWithTextract(FILE, CFG).catch((e) => e);
 		expect(err).toBeInstanceOf(OcrProviderError);
 		expect((err as OcrProviderError).kind).toBe(kind);
+		expect((err as OcrProviderError).code).toBe(code);
 	});
 
 	it("classifies WebP as final, before any slot or call", async () => {
@@ -1245,6 +1246,7 @@ describe("Textract failure classification and throttling", () => {
 			(e) => e,
 		);
 		expect((err as OcrProviderError).kind).toBe("final");
+		expect((err as OcrProviderError).code).toBe("unsupported_image");
 	});
 
 	it("retries adaptively, three attempts inside the one timeout", async () => {

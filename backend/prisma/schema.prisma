@@ -2631,6 +2631,8 @@ model field_purchase {
   ocr_lines        Json?
   ocr_completed_at DateTime?
   ocr_error        String?   @db.Text
+  // Why the read did not land; the technician's copy is keyed on it (OcrErrorCode).
+  ocr_error_code   String?   @db.Text
   ocr_line_count   Int?
   ocr_corrections  Int?
   // Set by every write that marks a read pending. `updated_at` cannot stand in: any

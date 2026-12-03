@@ -13,6 +13,7 @@ import {
 	toSignedMoney,
 	toText,
 	type ExtractedLine,
+	type OcrErrorCode,
 	type OcrFailureKind,
 	type OcrFile,
 	type ReceiptExtraction,
@@ -81,6 +82,7 @@ function isWebp(buffer: Buffer): boolean {
 export function describeFailure(err: unknown): {
 	message: string;
 	kind: OcrFailureKind;
+	code: OcrErrorCode;
 } {
 	const name = (err as { name?: unknown })?.name;
 	const message = (err as { message?: unknown })?.message;
@@ -91,6 +93,7 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract did not answer in time - enter the receipt by hand",
 				kind: "timeout",
+				code: "provider_busy",
 			};
 		case "AccessDeniedException":
 		case "UnrecognizedClientException":
@@ -99,6 +102,7 @@ export function describeFailure(err: unknown): {
 				message:
 					"Receipt reading isn't set up correctly - enter the receipt by hand",
 				kind: "final",
+				code: "not_configured",
 			};
 		case "ThrottlingException":
 		case "ProvisionedThroughputExceededException":
@@ -106,12 +110,14 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract is rate limiting - retry the receipt shortly",
 				kind: "throttled",
+				code: "provider_busy",
 			};
 		case "DocumentTooLargeException":
 			return {
 				message:
 					"The receipt image is too large for Textract - enter the receipt by hand",
 				kind: "final",
+				code: "too_large",
 			};
 		case "UnsupportedDocumentException":
 		case "BadDocumentException":
@@ -119,11 +125,14 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract would not accept this receipt - enter it by hand",
 				kind: "final",
+				code: "unsupported_image",
 			};
 	}
+	const transient = isTransient(err);
 	return {
 		message: "Textract could not read this receipt - enter it by hand",
-		kind: isTransient(err) ? "unavailable" : "final",
+		kind: transient ? "unavailable" : "final",
+		code: transient ? "provider_busy" : "unreadable",
 	};
 }
 
@@ -171,6 +180,7 @@ export async function extractWithTextract(
 		throw new OcrProviderError(
 			"Textract cannot read WebP images - enter the receipt by hand",
 			"final",
+			"unsupported_image",
 		);
 	}
 	textractSlots.max = maxConcurrency();
@@ -178,6 +188,7 @@ export async function extractWithTextract(
 		throw new OcrProviderError(
 			"Receipt reading is busy - it will be retried shortly",
 			"throttled",
+			"provider_busy",
 		);
 	}
 	let res: unknown;
@@ -189,7 +200,7 @@ export async function extractWithTextract(
 		);
 	} catch (err) {
 		const failure = describeFailure(err);
-		throw new OcrProviderError(failure.message, failure.kind);
+		throw new OcrProviderError(failure.message, failure.kind, failure.code);
 	} finally {
 		textractSlots.release();
 	}

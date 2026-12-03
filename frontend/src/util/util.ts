@@ -295,8 +295,19 @@ export function errorMessage(err: unknown, fallback: string): string {
  * keys in `errors.*`; the rest (validation, not found, conflict) keep the API's own
  * English message, which says what exactly was wrong.
  */
-export function apiErrorText(error: { code?: unknown; message?: unknown } | null | undefined): string {
+export function apiErrorText(
+	error: { code?: unknown; message?: unknown; details?: unknown } | null | undefined,
+): string {
 	const message = typeof error?.message === "string" ? error.message : "";
+	// A field-purchase refusal names itself; that beats the generic code's copy.
+	const refusal = (error?.details as { i18n?: { key?: unknown; params?: unknown } } | undefined)?.i18n;
+	if (i18n.language !== "en" && typeof refusal?.key === "string") {
+		const refusalKey = `fpRefusal.${refusal.key}`;
+		if (i18n.exists(refusalKey)) {
+			const params = refusal.params && typeof refusal.params === "object" ? refusal.params : {};
+			return String(i18n.t(refusalKey, { ...params, defaultValue: message }));
+		}
+	}
 	const key = `errors.${String(error?.code)}`;
 	if (i18n.language !== "en" && i18n.exists(key)) return i18n.t(key as "errors.FORBIDDEN");
 	return message;

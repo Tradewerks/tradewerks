@@ -1,3 +1,4 @@
+import { matchRefusal } from "../lib/fieldPurchaseRefusals.js";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import { ErrorCodes, createSuccessResponse, createErrorResponse } from "../types/responses.js";
 import { getUserContext } from "../lib/context.js";
@@ -29,6 +30,11 @@ import {
 	settleRefund,
 	SCANS_USED_UP,
 	SUPPLIER_REQUIRED,
+	STILL_READING,
+	ALREADY_BEING_READ,
+	READ_STALLED,
+	RETRY_READ_FAILED,
+	RECEIPT_ALREADY_SUBMITTED,
 } from "../controllers/fieldPurchasesController.js";
 import { requirePermission, requireAnyPermission } from "../lib/requirePermissions.js";
 
@@ -40,12 +46,26 @@ const router = Router();
 // caller's authority. A refusal about the row's state is a 400 and must not be
 // worded to match them.
 function sendControllerErr(res: Response, err: string) {
+	// Additive: a Spanish client translates the key, everyone else reads `message`.
+	const known = matchRefusal(err);
+	const details = known ? { i18n: known } : undefined;
 	// Same status and code as the AI meter, so a client can tell "used up" from a bad request.
 	if (err === SCANS_USED_UP)
-		return res.status(429).json(createErrorResponse(ErrorCodes.QUOTA_EXCEEDED, err));
+		return res.status(429).json(createErrorResponse(ErrorCodes.QUOTA_EXCEEDED, err, details));
 	// A 400 like any state refusal, but with its own code: the fix is to link a supplier.
 	if (err === SUPPLIER_REQUIRED)
-		return res.status(400).json(createErrorResponse(ErrorCodes.SUPPLIER_REQUIRED, err));
+		return res.status(400).json(createErrorResponse(ErrorCodes.SUPPLIER_REQUIRED, err, details));
+	const receiptCode =
+		err === STILL_READING || err === ALREADY_BEING_READ
+			? ErrorCodes.OCR_STILL_READING
+			: err === READ_STALLED
+				? ErrorCodes.OCR_READ_STALLED
+				: err === RETRY_READ_FAILED
+					? ErrorCodes.OCR_RETRY_FAILED
+					: err.startsWith(RECEIPT_ALREADY_SUBMITTED)
+						? ErrorCodes.RECEIPT_DUPLICATE
+						: null;
+	if (receiptCode) return res.status(400).json(createErrorResponse(receiptCode, err, details));
 	const notFound = err.includes("not found");
 	const forbidden =
 		err.startsWith("You can only") || err.startsWith("You cannot") || err.startsWith("Only a");
@@ -60,6 +80,7 @@ function sendControllerErr(res: Response, err: string) {
 						? ErrorCodes.FORBIDDEN
 						: ErrorCodes.VALIDATION_ERROR,
 				err,
+				details,
 			),
 		);
 }

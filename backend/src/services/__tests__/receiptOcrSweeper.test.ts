@@ -109,7 +109,12 @@ describe("sweepStalledReads", () => {
 		expect(await sweepStalledReads(NOW)).toBe(0);
 		expect(mockUpdateMany).toHaveBeenCalledWith({
 			where: { id: "fp-1", ocr_status: "pending", ocr_started_at: STARTED },
-			data: { ocr_status: "failed", ocr_error: "stalled copy", ocr_completed_at: NOW },
+			data: {
+				ocr_status: "failed",
+				ocr_error: "stalled copy",
+				ocr_error_code: "stalled",
+				ocr_completed_at: NOW,
+			},
 		});
 		expect(mockRead).toHaveBeenCalledWith("textract", "abandoned");
 		expect(mockEmit).toHaveBeenCalledWith("org-1", "field_purchase:ocr", { id: "fp-1", status: "failed" });
@@ -136,6 +141,7 @@ describe("sweepStalledReads", () => {
 		expect(mockUpdateMany.mock.calls[0][0].data).toMatchObject({
 			ocr_status: "failed",
 			ocr_error: "The purchase moved on before the receipt was read",
+			ocr_error_code: "moved_on",
 		});
 		expect(mockRun).not.toHaveBeenCalled();
 	});
@@ -145,6 +151,7 @@ describe("sweepStalledReads", () => {
 		mockFindMany.mockResolvedValue([stale()]);
 		await sweepStalledReads(NOW);
 		expect(mockUpdateMany.mock.calls[0][0].data.ocr_status).toBe("failed");
+		expect(mockUpdateMany.mock.calls[0][0].data.ocr_error_code).toBe("not_configured");
 		expect(mockRead).toHaveBeenCalledWith("none", "abandoned");
 	});
 

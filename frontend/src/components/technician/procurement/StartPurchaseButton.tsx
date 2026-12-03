@@ -106,6 +106,8 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 			).id;
 		startedRef.current = { id, jobId: to.id };
 		await upload.mutateAsync({ id, capture });
+		// The photo landed, so the row is a real purchase now, not a draft to clean up.
+		startedRef.current = null;
 		navigate(`/technician/purchases/${id}${vehicleId ? `?vehicleId=${vehicleId}` : ""}`);
 	}
 
@@ -117,6 +119,17 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 		prepared(file);
 		setPending(file);
 		setScanning(false);
+	}
+
+	/**
+	 * Walking away after a failed upload: the row was created for a photo that never
+	 * landed. Fire and forget, like the job swap above; a delete that fails leaves the
+	 * draft on the technician's list, where they can discard it.
+	 */
+	function abandonDraft() {
+		const held = startedRef.current;
+		startedRef.current = null;
+		if (held) void remove.mutateAsync(held.id).catch(() => undefined);
 	}
 
 	async function onPickJob(jobId: string) {
@@ -180,7 +193,10 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 					title={t("purchase.photographReceipt")}
 					confirmLabel={job ? t("purchase.startPurchase") : t("purchase.usePhoto")}
 					onAccept={onAccept}
-					onClose={() => setScanning(false)}
+					onClose={() => {
+						setScanning(false);
+						abandonDraft();
+					}}
 				/>
 			)}
 
@@ -200,6 +216,7 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 					onCancel={() => {
 						setPending(null);
 						setFailure(null);
+						abandonDraft();
 					}}
 				/>
 			)}

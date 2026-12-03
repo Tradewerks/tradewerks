@@ -60,6 +60,7 @@ import {
 	FLAG_META,
 	isPrePurchase,
 	type FieldPurchase,
+	type OcrErrorCode,
 	type OcrFieldKey,
 	type FieldPurchaseLine,
 } from "../../types/fieldPurchases";
@@ -1497,6 +1498,17 @@ function CaptureProvenance({ purchase }: { purchase: FieldPurchase }) {
 	);
 }
 
+/** Short dispatcher-side labels; the technician's copy lives in i18n `capture.reason`. */
+const DISPATCH_REASON: Partial<Record<OcrErrorCode, string>> = {
+	too_large: "photo too large",
+	unsupported_image: "image format not accepted",
+	not_configured: "receipt reader is not set up correctly",
+	unreadable: "unreadable photo",
+	stalled: "the read never finished",
+	apply_failed: "read, but saving the result failed",
+	moved_on: "the purchase moved on before the read finished",
+};
+
 /**
  * `skipped` is a success — no provider is configured, so the technician typed the
  * lines — and saying so stops it from reading as a failed extraction. A skip that
@@ -1505,15 +1517,24 @@ function CaptureProvenance({ purchase }: { purchase: FieldPurchase }) {
 export function OcrBanner({ purchase }: { purchase: FieldPurchase }) {
 	if (purchase.ocr_status === "not_run") return null;
 
+	const code = purchase.ocr_error_code ?? null;
+	const reason = code ? DISPATCH_REASON[code] : null;
+	// Rows skipped before codes existed carry only the used-up message.
+	const usedUp = code === "scans_used_up" || (code === null && !!purchase.ocr_error);
+
 	const body =
 		purchase.ocr_status === "skipped"
-			? purchase.ocr_error
+			? usedUp
 				? "Lines typed in by the technician — this month's receipt scans were used up."
 				: "Lines typed in by the technician — no receipt reader is configured."
 			: purchase.ocr_status === "pending"
-				? "Reading the receipt…"
+				? code === "provider_busy"
+					? "Reading the receipt… (reader busy, retrying)"
+					: "Reading the receipt…"
 				: purchase.ocr_status === "failed"
-					? `Could not read the receipt${purchase.ocr_error ? `: ${purchase.ocr_error}` : "."}`
+					? reason
+						? `Could not read the receipt — ${reason}.`
+						: `Could not read the receipt${purchase.ocr_error ? `: ${purchase.ocr_error}` : "."}`
 					: [
 							purchase.ocr_provider ? `Read by ${purchase.ocr_provider}` : "Receipt read",
 							purchase.ocr_line_count != null ? `${purchase.ocr_line_count} lines` : null,
@@ -1530,7 +1551,12 @@ export function OcrBanner({ purchase }: { purchase: FieldPurchase }) {
 	return (
 		<p className={`mt-2 flex items-start gap-1.5 rounded border px-2 py-1.5 text-[11px] ${tone}`}>
 			<ScanLine aria-hidden size={12} className="mt-px flex-shrink-0" />
-			{body}
+			<span>
+				{body}
+				{reason && purchase.ocr_status === "failed" && purchase.ocr_error && (
+					<span className="block opacity-80">{purchase.ocr_error}</span>
+				)}
+			</span>
 		</p>
 	);
 }

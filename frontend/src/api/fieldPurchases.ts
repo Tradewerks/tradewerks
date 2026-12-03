@@ -1,6 +1,29 @@
 import { isAxiosError } from "axios";
 import { z } from "zod";
 import { api, queryParams } from "./axiosClient";
+import { apiErrorText } from "../util/util";
+import i18n from "../i18n";
+
+/**
+ * The no-answer fallback on calls a technician makes, in their language. Read at call
+ * time, so a language switch applies to the next request. Dispatcher-only calls keep
+ * their English literals.
+ */
+type TechCall =
+	| "getMyAuthority"
+	| "checkLimit"
+	| "getPurchases"
+	| "getPurchase"
+	| "getExtraction"
+	| "createPurchase"
+	| "deletePurchase"
+	| "uploadReceipt"
+	| "requestPreauth"
+	| "retryOcr"
+	| "submitPurchase"
+	| "requestGrant"
+	| "createRefund";
+const techFallback = (call: TechCall) => String(i18n.t(`fpApi.${call}`));
 import type { ApiResponse } from "../types/api";
 import type {
 	FieldPurchase,
@@ -153,7 +176,7 @@ async function callWithMeta<T>(
 		const response = await request;
 		return { data: unwrap(response, fallback), meta: response.data.meta };
 	} catch (err) {
-		if (isAxiosError(err)) throw new Error(err.response?.data?.error?.message || fallback);
+		if (isAxiosError(err)) throw new Error(apiErrorText(err.response?.data?.error) || fallback);
 		throw err;
 	}
 }
@@ -196,7 +219,7 @@ export const revokeGrant = async (
 export const getMyAuthority = async (): Promise<MyFieldPurchaseAuthority> => {
 	return call(
 		api.get<ApiResponse<MyFieldPurchaseAuthority>>("/field-purchases/my-grant"),
-		"Failed to load your purchase authority"
+		techFallback("getMyAuthority")
 	);
 };
 
@@ -214,7 +237,7 @@ export const checkLimit = async (
 			...(jobs?.length ? { jobs } : {}),
 			...(purchaseId ? { purchase_id: purchaseId } : {}),
 		}),
-		"Failed to check your limit"
+		techFallback("checkLimit")
 	);
 };
 
@@ -241,7 +264,7 @@ export const getPurchases = async (
 				limit: params.limit,
 			}),
 		}),
-		"Failed to load purchases"
+		techFallback("getPurchases")
 	);
 	// An older server that does not send `total` is not truncating either.
 	return { items, total: meta?.total ?? items.length };
@@ -257,7 +280,7 @@ export const getPurchasesSummary = async (): Promise<FieldPurchaseSummary> => {
 export const getPurchase = async (id: string): Promise<FieldPurchaseDetail> => {
 	return call(
 		api.get<ApiResponse<FieldPurchaseDetail>>(`/field-purchases/${id}`),
-		"Failed to load purchase"
+		techFallback("getPurchase")
 	);
 };
 
@@ -265,7 +288,7 @@ export const getPurchase = async (id: string): Promise<FieldPurchaseDetail> => {
 export const getExtraction = async (id: string): Promise<FieldPurchaseExtraction> => {
 	return call(
 		api.get<ApiResponse<FieldPurchaseExtraction>>(`/field-purchases/${id}/extraction`),
-		"Failed to load what the receipt read"
+		techFallback("getExtraction")
 	);
 };
 
@@ -286,14 +309,14 @@ export const createPurchase = async (data: CreatePurchaseInput): Promise<FieldPu
 	const parsed = createPurchaseSchema.parse(data);
 	return call(
 		api.post<ApiResponse<FieldPurchase>>("/field-purchases", parsed),
-		"Failed to start purchase"
+		techFallback("createPurchase")
 	);
 };
 
 export const deletePurchase = async (id: string): Promise<void> => {
 	await call(
 		api.delete<ApiResponse<{ deleted: boolean }>>(`/field-purchases/${id}`),
-		"Failed to delete purchase"
+		techFallback("deletePurchase")
 	);
 };
 
@@ -337,7 +360,7 @@ export const uploadReceipt = async (
 		api.post<ApiResponse<FieldPurchase>>(`/field-purchases/${id}/receipt`, form, {
 			headers: { "Content-Type": "multipart/form-data" },
 		}),
-		"Failed to upload receipt"
+		techFallback("uploadReceipt")
 	);
 };
 
@@ -356,7 +379,7 @@ export const requestPreauth = async (
 			// safe to send (see TechnicianPurchaseDetailPage's onRequestPreauth).
 			...(sheet && { sheet }),
 		}),
-		"Failed to request pre-approval"
+		techFallback("requestPreauth")
 	);
 };
 
@@ -378,7 +401,7 @@ export const decidePreauth = async (
 export const retryOcr = async (id: string): Promise<void> => {
 	await call(
 		api.post<ApiResponse<{ started: boolean }>>(`/field-purchases/${id}/ocr/retry`, {}),
-		"Could not start reading the receipt"
+		techFallback("retryOcr")
 	);
 };
 
@@ -415,7 +438,7 @@ export const submitPurchase = async (
 	const body = sheet ? submitSheetSchema.parse(sheet) : {};
 	return call(
 		api.post<ApiResponse<SubmitResult>>(`/field-purchases/${id}/submit`, body),
-		"Failed to submit purchase"
+		techFallback("submitPurchase")
 	);
 };
 
@@ -423,7 +446,7 @@ export const submitPurchase = async (
 export const requestGrant = async (): Promise<void> => {
 	await call(
 		api.post<ApiResponse<{ requested: true }>>("/field-purchases/my-grant/request", {}),
-		"Could not send the request"
+		techFallback("requestGrant")
 	);
 };
 
@@ -450,7 +473,7 @@ export const createRefund = async (
 			parent_purchase_id: parentPurchaseId,
 			reason: reason ?? null,
 		}),
-		"Failed to start the refund"
+		techFallback("createRefund")
 	);
 };
 

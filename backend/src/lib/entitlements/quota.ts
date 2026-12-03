@@ -87,6 +87,18 @@ export async function consumeQuota(
 	return { allowed: true, used: count, limit };
 }
 
+/**
+ * Gives back a claim whose work never started, e.g. the write after `consumeQuota`
+ * threw. Current period only: a claim released across a month boundary is forfeit,
+ * which errs toward the org.
+ */
+export async function releaseQuota(orgId: string, meter: MeterKey, n = 1): Promise<void> {
+	await db.$executeRaw`
+		UPDATE "usage_counter" SET "count" = GREATEST("count" - ${n}, 0)
+		WHERE "organization_id" = ${orgId} AND "meter" = ${meter}
+		  AND "period_start" = ${periodStart()}::date`;
+}
+
 async function warnOnce(
 	orgId: string,
 	rowId: string,

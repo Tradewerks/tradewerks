@@ -3,6 +3,7 @@ import { isTechEditable } from "../lib/fieldPurchase.js";
 import { READ_STALLED, runReceiptOcr } from "../controllers/fieldPurchasesController.js";
 import { log } from "./appLogger.js";
 import { getReceiptOcrProvider, OCR_STALE_MS } from "./receiptOcr/index.js";
+import type { OcrErrorCode } from "./receiptOcr/normalize.js";
 import { ocrMetrics, registerOcrPendingGauges } from "./receiptOcr/ocrMetrics.js";
 import { emitToOrg } from "./socketService.js";
 import { getBuffer } from "./wasabiService.js";
@@ -67,14 +68,14 @@ export async function sweepStalledReads(now = new Date()): Promise<number> {
 /** Whether this sweep ran the read again. */
 async function recover(row: StaleRow, now: Date): Promise<boolean> {
 	const provider = getReceiptOcrProvider();
-	const giveUp = !provider
-		? "Receipt reading is not configured — enter the lines by hand"
+	const giveUp: { message: string; code: OcrErrorCode } | null = !provider
+		? { message: "Receipt reading is not configured — enter the lines by hand", code: "not_configured" }
 		: !row.receipt_image_url
-			? READ_STALLED
+			? { message: READ_STALLED, code: "stalled" }
 			: !isTechEditable(row.status)
-				? "The purchase moved on before the receipt was read"
+				? { message: "The purchase moved on before the receipt was read", code: "moved_on" }
 				: row.ocr_attempts >= maxAttempts()
-					? READ_STALLED
+					? { message: READ_STALLED, code: "stalled" }
 					: null;
 
 	// Compare-and-set on the start time this sweep saw: zero rows means another instance,
@@ -84,7 +85,12 @@ async function recover(row: StaleRow, now: Date): Promise<boolean> {
 	if (giveUp) {
 		const { count } = await db.field_purchase.updateMany({
 			where: owned,
-			data: { ocr_status: "failed", ocr_error: giveUp, ocr_completed_at: now },
+			data: {
+				ocr_status: "failed",
+				ocr_error: giveUp.message,
+				ocr_error_code: giveUp.code,
+				ocr_completed_at: now,
+			},
 		});
 		if (count === 0) return false;
 		ocrMetrics.read(provider?.name ?? "none", "abandoned");
