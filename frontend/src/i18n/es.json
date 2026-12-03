@@ -317,6 +317,7 @@
         "startPurchase": "Iniciar Compra en Campo",
         "usePhoto": "Usar Foto",
         "whichJob": "¿Para qué trabajo es esto?",
+        "attaching": "Guardando el recibo en este trabajo…",
         "receiptSaved": "El recibo está guardado. Esto es lo que carga el costo a la factura correcta.",
         "loadingJobs": "Cargando tus trabajos…",
         "jobsFailed": "No se pudieron cargar tus trabajos. Revisa tu señal — la foto está guardada, así que no hace falta volver a tomarla.",

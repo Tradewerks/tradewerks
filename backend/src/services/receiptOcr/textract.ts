@@ -17,6 +17,7 @@ import {
 	type OcrFile,
 	type ReceiptExtraction,
 } from "./normalize.js";
+import { cleanDescription, receiptTaxFlag } from "./cleanDescription.js";
 import { Slots } from "./slots.js";
 import { normalizeVendor, vendorsNear } from "../../lib/fieldPurchase.js";
 import { log } from "../appLogger.js";
@@ -927,24 +928,65 @@ export function mapTextract(raw: unknown): ReceiptExtraction {
 		}
 	}
 
-	const lines = (doc.LineItemGroups ?? [])
-		.flatMap((g) => g.LineItems ?? [])
+	const items = (doc.LineItemGroups ?? []).flatMap((g) => g.LineItems ?? []);
+	const taxFlag = receiptTaxFlag(
+		items.flatMap((item) => {
+			const text = valueOf(
+				best(item.LineItemExpenseFields ?? [], "ITEM"),
+			);
+			return typeof text === "string" ? [text] : [];
+		}),
+	);
+	const lines = items
 		.map((item) => {
 			const own = item.LineItemExpenseFields ?? [];
 			const description = best(own, "ITEM");
 			const price = best(own, "PRICE");
-			const confidence = confidenceOf(description);
+			const codeRaw = valueOf(best(own, "PRODUCT_CODE"));
+			// "577786060 5733\n-": a wrapped code carries the next line's dash.
+			const code =
+				typeof codeRaw === "string"
+					? codeRaw.replace(/\s+/g, " ").replace(/[\s-]+$/, "") ||
+						null
+					: codeRaw;
+			const quantity = valueOf(best(own, "QUANTITY"));
+			const lineTotal = parsePrintedMoney(valueOf(price));
+			// "4@22.98": quantity and unit price printed as one field.
+			const unitRaw = valueOf(best(own, "UNIT_PRICE"));
+			const at =
+				typeof unitRaw === "string"
+					? /^\s*(\d{1,4})\s*@\s*(\S.*)$/.exec(unitRaw)
+					: null;
+			const unitPrice = parsePrintedMoney(at ? at[2] : unitRaw);
+			const rawText = valueOf(description);
+			const cleaned =
+				typeof rawText === "string"
+					? cleanDescription(rawText, {
+							codes: own
+								.filter((f) => typeOf(f) === "PRODUCT_CODE")
+								.map((f) => valueOf(f))
+								.filter(
+									(v): v is string => typeof v === "string",
+								),
+							money: [lineTotal, unitPrice],
+							taxFlag,
+						})
+					: null;
+			let confidence = confidenceOf(description);
+			// Below the line cutoff, so a pen-written line gets the low-confidence mark.
+			if (
+				isHandwritten(description) ||
+				isHandwritten(price) ||
+				cleaned?.fallback
+			)
+				confidence = Math.min(confidence ?? 0.5, 0.5);
 			return normalizeLine({
-				description: valueOf(description),
-				quantity: valueOf(best(own, "QUANTITY")),
-				unit_price: parsePrintedMoney(valueOf(best(own, "UNIT_PRICE"))),
-				line_total: parsePrintedMoney(valueOf(price)),
-				product_code: valueOf(best(own, "PRODUCT_CODE")),
-				// Below the line cutoff, so a pen-written line gets the low-confidence mark.
-				confidence:
-					isHandwritten(description) || isHandwritten(price)
-						? Math.min(confidence ?? 0.5, 0.5)
-						: confidence,
+				description: cleaned ? cleaned.description : rawText,
+				quantity: quantity ?? at?.[1],
+				unit_price: unitPrice,
+				line_total: lineTotal,
+				product_code: code ?? cleaned?.code,
+				confidence,
 			});
 		})
 		.filter((l): l is ExtractedLine => l !== null);

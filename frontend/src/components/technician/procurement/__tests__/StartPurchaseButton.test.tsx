@@ -39,7 +39,7 @@ vi.mock("../../../../hooks/usePermission", () => ({ usePermission: () => true })
 const photo = () => new File([new Uint8Array(8)], "receipt.jpg", { type: "image/jpeg" });
 
 vi.mock("../receiptCapture", () => ({
-	captureFrom: vi.fn(async () => ({ file: photo() })),
+	prepareCapture: vi.fn(() => async () => ({ file: photo() })),
 }));
 
 // The camera is not what this is about: the stub hands the shot straight over.

@@ -317,6 +317,7 @@
         "startPurchase": "Start field purchase",
         "usePhoto": "Use photo",
         "whichJob": "Which job is this for?",
+        "attaching": "Saving the receipt to this job…",
         "receiptSaved": "The receipt is saved. This is what puts the cost on the right invoice.",
         "loadingJobs": "Loading your jobs…",
         "jobsFailed": "Could not load your jobs. Check your signal — the photo is saved, so Retake is not needed.",

@@ -137,16 +137,46 @@ export async function grabFrame(
 	return new File([blob], name, { type: "image/jpeg" });
 }
 
-/** The upload payload for a photo just taken, ready for `uploadReceipt`. */
-export async function captureFrom(file: File) {
-	const [compressed, position] = await Promise.all([compress(file), readPosition()]);
-	return {
-		file: compressed,
-		// The device clock at capture, which is what the trail records — distinct
-		// from the date printed on the receipt.
-		captured_at: new Date().toISOString(),
-		capture_lat: position?.coords.latitude,
-		capture_lng: position?.coords.longitude,
-		capture_accuracy_m: position?.coords.accuracy,
+/**
+ * How long after the shutter a location fix may still make it onto the receipt. The
+ * fix is advisory; uncapped, a phone with no GPS lock held the upload for the full
+ * five-second `readPosition` timeout after the technician had already picked a job.
+ */
+const POSITION_GRACE_MS = 1500;
+
+export type ReceiptCapture = Awaited<ReturnType<ReturnType<typeof prepareCapture>>>;
+
+/**
+ * Starts the slow work (re-encoding, the location fix) the moment the photo is
+ * accepted, and returns the step that finishes it. A technician choosing a job in
+ * the meantime then does not wait on either.
+ */
+export function prepareCapture(file: File) {
+	// The device clock at the shutter, which is what the trail records — distinct
+	// from the date printed on the receipt.
+	const captured_at = new Date().toISOString();
+	const compressed = compress(file);
+	const position = Promise.race([
+		readPosition(),
+		new Promise<null>((resolve) => setTimeout(() => resolve(null), POSITION_GRACE_MS)),
+	]);
+	// Nobody may await this until a job is picked; a HEIC refusal before then must
+	// not surface as an unhandled rejection. The awaited copy still throws.
+	compressed.catch(() => undefined);
+	return async function finish() {
+		const ready = await compressed;
+		const fix = await position;
+		return {
+			file: ready,
+			captured_at,
+			capture_lat: fix?.coords.latitude,
+			capture_lng: fix?.coords.longitude,
+			capture_accuracy_m: fix?.coords.accuracy,
+		};
 	};
+}
+
+/** The upload payload for a photo just taken, ready for `uploadReceipt`. */
+export function captureFrom(file: File) {
+	return prepareCapture(file)();
 }
