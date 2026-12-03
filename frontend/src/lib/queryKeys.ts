@@ -69,6 +69,10 @@ export const qk = {
 		detail: (id: string) => [...inventoryRoot, "detail", id] as const,
 		tags: [...inventoryRoot, "tags"] as const,
 		provisional: [...inventoryRoot, "provisional"] as const,
+		fieldValues: (field: "category" | "location") =>
+			[...inventoryRoot, "field-values", field] as const,
+		duplicateCheck: (opts: { name: string; sku: string; barcode: string; exclude_id?: string }) =>
+			[...inventoryRoot, "duplicate-check", opts] as const,
 		// Filters are SERVER-side (dismissed rows and the origin filter are both
 		// query params), so two filter sets are two result sets and must not
 		// share a cache entry. Trailing segments keep prefix invalidation working.

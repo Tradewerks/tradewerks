@@ -11,8 +11,12 @@ import type { OverlapWarning } from "../../types/invoices";
 import Dropdown from "../ui/Dropdown";
 import DatePicker from "../ui/DatePicker";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
-import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
 import { errorMessage } from "../../util/util";
+import { FieldLabel } from "../ui/forms/FormField";
+import { NO_FIELD_ERRORS, type FieldErrors } from "../ui/forms/formErrors";
+import { lineItemErrors } from "../ui/forms/lineItemErrors";
+import { INPUT, LABEL, TEXTAREA } from "../ui/forms/fieldStyles";
+import { useStepValidation } from "../../hooks/forms/useStepValidation";
 import LineItemsSection from "../ui/forms/LineItemsSection";
 import { useAutoTaxMode } from "../../hooks/useAutoTaxMode";
 import { defaultGroupForMode, editorAutoTax, flatRateHandler } from "../../lib/taxEditorMode";
@@ -55,9 +59,8 @@ const PAYMENT_TERM_OPTIONS = [
 	{ label: "Net 90", value: "90" },
 ];
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+// Step 3 (Finalize) has no required inputs of its own.
+const VALIDATED_STEPS = [1, 2] as const satisfies readonly Step[];
 
 // ── Billing history derived types ─────────────────────────────────────────
 interface JobBillingInfo {
@@ -148,7 +151,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 		setLineItemInventoryItem,
 		setLineItemTaxGroup,
 		setAllLineItemsTaxGroup,
-	} = useLineItems({ minItems: 0, mode: "create", defaultTaxGroupId: defaultGroupForMode(autoModeState, defaultTaxGroup?.id) });
+	} = useLineItems({ minItems: 1, mode: "create", defaultTaxGroupId: defaultGroupForMode(autoModeState, defaultTaxGroup?.id) });
 
 	const { data: inventoryItems = [] } = useAllInventoryQuery();
 	const lineItemsForCalc = useLineItemsForCalc(activeLineItems, clientTaxGroupId);
@@ -528,38 +531,26 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 	}, [visitBillings, linkedJobIds, clientJobs, importedSources, activeLineItems, appendLineItems, markDirty]);
 
 	// ── Validation ────────────────────────────────────────────────────────
-	const validateStep1 = useCallback((): boolean => !!clientId.trim(), [clientId]);
-
-	const validateStep2 = useCallback((): boolean => {
-		const meaningful = activeLineItems.filter((item) => {
-			const hasText =
-				item.name.trim() !== "" || (item.description?.trim() ?? "") !== "";
-			const hasNumbers = Number(item.unit_price) > 0;
-			const hasType = (item.item_type?.trim?.() ?? "") !== "";
-			return hasText || hasNumbers || hasType;
-		});
-		if (meaningful.length === 0) return false;
-		return meaningful.every(
-			(item) =>
-				item.name.trim() &&
-				Number(item.quantity) > 0 &&
-				Number(item.unit_price) >= 0
-		);
-	}, [activeLineItems]);
-
-	const validateStep = useCallback(
-		(step: Step): boolean => {
-			if (step === 1) return validateStep1();
-			if (step === 2) return validateStep2();
-			return true;
-		},
-		[validateStep1, validateStep2]
+	const step1Errors = useMemo(
+		(): FieldErrors => (clientId.trim() ? NO_FIELD_ERRORS : { client_id: "Required" }),
+		[clientId]
+	);
+	// Invoices need at least one real line.
+	const step2Errors = useMemo(
+		() => lineItemErrors(activeLineItems, { requireOne: true }),
+		[activeLineItems]
+	);
+	const errorsForStep = useCallback(
+		(step: Step): FieldErrors =>
+			step === 1 ? step1Errors : step === 2 ? step2Errors : NO_FIELD_ERRORS,
+		[step1Errors, step2Errors]
 	);
 
-	const canGoNext = validateStep(currentStep);
-
 	// ── Step 1→2 transition: run overlap check ────────────────────────────
-	const handleNext = useCallback(async () => {
+	// Runs only once step 1 validates (useStepValidation gates it).
+	const advance = useCallback(async () => {
+		// Next stays enabled during the check; a second click must not re-run it.
+		if (isCheckingOverlap) return;
 		if (currentStep === 1 && visitBillings.size > 0) {
 			setIsCheckingOverlap(true);
 			try {
@@ -576,18 +567,27 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 			}
 		}
 		goNext();
-	}, [currentStep, visitBillings, checkOverlap, goNext]);
+	}, [isCheckingOverlap, currentStep, visitBillings, checkOverlap, goNext]);
 
-	const canGoToStep = useCallback(
-		(targetStep: Step): boolean => {
-			if (targetStep === currentStep) return true;
-			if (visitedSteps.has(targetStep)) return true;
-			if (targetStep === currentStep + 1 && validateStep(currentStep))
-				return true;
-			return false;
-		},
-		[currentStep, visitedSteps, validateStep]
-	);
+	const {
+		shownErrors,
+		handleNext,
+		canGoToStep,
+		guardSubmit,
+		resetValidation,
+		stepBodyRef,
+	} = useStepValidation<Step>({
+		currentStep,
+		visitedSteps,
+		steps: VALIDATED_STEPS,
+		errorsForStep,
+		goNext: advance,
+		goToStep,
+	});
+	// Declared after the hook it needs; clears revealed errors whenever the dialog opens or closes.
+	useEffect(() => {
+		resetValidation();
+	}, [isModalOpen, resetValidation]);
 
 
 	// ── Dirty wrappers ────────────────────────────────────────────────────
@@ -860,10 +860,11 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 
 						{/* Client */}
 						<div className="min-w-0">
-							<label className={LABEL}>
-								Client *
-							</label>
+							<FieldLabel error={shownErrors.client_id} required className={LABEL}>
+								Client
+							</FieldLabel>
 							<ClientPicker
+								error={!!shownErrors.client_id}
 								value={clientId}
 								onChange={(v) => {
 									setClientId(v);
@@ -955,7 +956,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 									);
 									markDirty();
 								}}
-								className="border border-border px-2.5 py-1.5 lg:py-2 w-full h-14 lg:h-20 rounded bg-base text-text-primary text-sm lg:text-base resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+								className={`${TEXTAREA} h-14 lg:h-20`}
 								disabled={isLoading}
 							/>
 						</div>
@@ -964,10 +965,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 						{clientJobs.length > 0 && (
 							<div className="min-w-0">
 								<label className={LABEL}>
-									Link Jobs &amp; Visits{" "}
-									<span className="text-text-muted normal-case font-normal">
-										(optional)
-									</span>
+									Link Jobs &amp; Visits
 								</label>
 
 								<div className="space-y-1.5 mt-1">
@@ -1405,6 +1403,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 							</div>
 						)}
 						<LineItemsSection
+							errors={shownErrors}
 							inventoryItems={inventoryItems}
 							onLinkInventory={setLineItemInventoryItem}
 							lineItems={activeLineItems}
@@ -1414,8 +1413,8 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 							onUpdate={dirtyUpdateLineItem}
 							onUpdateSource={updateLineItemSource}
 							subtotal={subtotal}
-							required={false}
-							minItems={0}
+							required
+							minItems={1}
 							dirtyFields={dirtyLineItemFields}
 							onUndo={undoLineItemField}
 							onClear={clearLineItemField}
@@ -1447,8 +1446,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 
 				return (
 					<div className="space-y-3 lg:space-y-5 xl:space-y-6 min-w-0">
-						<FormErrorBanner message={submitError} />
-						<div className="p-3 bg-surface/50 rounded-lg border border-border/50 text-sm space-y-1.5">
+							<div className="p-3 bg-surface/50 rounded-lg border border-border/50 text-sm space-y-1.5">
 							<div className="flex justify-between items-center">
 								<span className="text-text-tertiary text-xs uppercase tracking-wide font-semibold">
 									Client
@@ -1618,7 +1616,7 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 		handleSelectQBInvoice,
 		selectedQBInvoice,
 		selectedQBLabel,
-		qbPrefillLoading,
+		qbPrefillLoading, shownErrors,
 	]);
 
 	return (
@@ -1683,9 +1681,9 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 			onStepClick={goToStep}
 			onNext={handleNext}
 			onBack={goBack}
-			onSubmit={invokeCreate}
-			canGoNext={canGoNext && !isCheckingOverlap}
+			onSubmit={guardSubmit(invokeCreate)}
 			submitLabel="Create Invoice"
+			footerError={submitError}
 			isSourceSearchOpen={qbSearchOpen}
 			sourceMode="existing"
 			onSourceModeChange={() => {}}
@@ -1699,7 +1697,9 @@ const CreateInvoice = ({ isModalOpen, setIsModalOpen, defaultClientId, initialVi
 			canSaveDraft={false}
 			isSavingDraft={false}
 		>
-			{stepContent}
+			<div ref={stepBodyRef} className="contents">
+				{stepContent}
+			</div>
 		</FormWizardContainer>
 		</>
 	);

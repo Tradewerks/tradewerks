@@ -35,6 +35,7 @@ import {
 } from "../../util/dateRangeUtils";
 import { exportReportServer } from "../../api/reports";
 import { datedFilename } from "../../util/download";
+import { errorMessage } from "../../util/util";
 import { builderConfigKey } from "../../reports/reportBuilderState";
 import { useAuthStore } from "../../auth/authStore";
 import ExportExcelButton from "../../components/reports/ExportExcelButton";
@@ -232,7 +233,7 @@ function Builder({ source, name, reportId, initialConfig }: BuilderProps) {
 		try {
 			await updateMutation.mutateAsync({ id: reportId, data: { name, config: buildConfig() } });
 		} catch (e) {
-			setSaveError(e instanceof Error ? e.message : "Failed to save report");
+			setSaveError(errorMessage(e, "Failed to save report"));
 		}
 	};
 
@@ -248,7 +249,7 @@ function Builder({ source, name, reportId, initialConfig }: BuilderProps) {
 			setSaveModalOpen(false);
 			navigate(`/dispatch/reporting/builder?reportId=${created.id}`, { replace: true });
 		} catch (e) {
-			setSaveError(e instanceof Error ? e.message : "Failed to save report");
+			setSaveError(errorMessage(e, "Failed to save report"));
 		}
 	};
 

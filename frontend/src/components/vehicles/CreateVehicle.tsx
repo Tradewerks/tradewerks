@@ -1,9 +1,14 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
-import type { ZodError } from "zod";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { CreateVehicleSchema, type CreateVehicleInput } from "../../types/vehicles";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
+import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FIELD_INVALID, FieldLabel, describedBy } from "../ui/forms/FormField";
+import { useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 import AddressForm from "../ui/AddressForm";
 import type { GeocodeResult } from "../../types/location";
+import { INPUT, LABEL, TEXTAREA as BASE_TEXTAREA } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface CreateVehicleProps {
 	isModalOpen: boolean;
@@ -11,9 +16,7 @@ interface CreateVehicleProps {
 	createVehicle: (input: CreateVehicleInput) => Promise<string>;
 }
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
+const TEXTAREA = `${BASE_TEXTAREA} h-16`;
 const DIVIDER_LABEL = "flex items-center gap-2 my-1";
 
 export default function CreateVehicle({
@@ -21,6 +24,7 @@ export default function CreateVehicle({
 	setIsModalOpen,
 	createVehicle,
 }: CreateVehicleProps) {
+	const fid = useId();
 	const [name, setName] = useState("");
 	const [type, setType] = useState("");
 	const [licensePlate, setLicensePlate] = useState("");
@@ -33,53 +37,10 @@ export default function CreateVehicle({
 	const [odometer, setOdometer] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
 	const [geoData, setGeoData] = useState<GeocodeResult>();
-	const [errors, setErrors] = useState<ZodError | null>(null);
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
-	const resetForm = useCallback(() => {
-		setName("");
-		setType("");
-		setLicensePlate("");
-		setYear("");
-		setMake("");
-		setModel("");
-		setColor("");
-		setStatus("active");
-		setNotes("");
-		setOdometer("");
-		setErrors(null);
-		setGeoData(undefined);
-	}, []);
-
-	useEffect(() => {
-		if (!isModalOpen) {
-			resetForm();
-			setIsLoading(false);
-		}
-	}, [isModalOpen, resetForm]);
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((e) => e.path[0] === path);
-		if (fieldErrors.length === 0) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((e, i) => (
-					<p key={i} className="text-error-text text-xs leading-tight">
-						{e.message}
-					</p>
-				))}
-			</div>
-		);
-	};
-
-	const handleChangeAddress = (result: GeocodeResult) => {
-		setGeoData({ address: result.address, coords: result.coords });
-	};
-	const handleClearAddress = () => setGeoData(undefined);
-
-	const invokeCreate = async () => {
-		if (isLoading) return;
-		const input: CreateVehicleInput = {
+	const input = useMemo<CreateVehicleInput>(
+		() => ({
 			name: name.trim(),
 			type: type.trim(),
 			license_plate: licensePlate.trim(),
@@ -92,13 +53,61 @@ export default function CreateVehicle({
 			current_odometer_mi: odometer ? parseInt(odometer, 10) : null,
 			stored_at: geoData?.address,
 			stored_at_coords: geoData?.coords,
-		};
-		const result = CreateVehicleSchema.safeParse(input);
-		if (!result.success) {
-			setErrors(result.error);
-			return;
+		}),
+		[
+			name,
+			type,
+			licensePlate,
+			year,
+			make,
+			model,
+			color,
+			status,
+			notes,
+			odometer,
+			geoData,
+		]
+	);
+	const fieldErrors = useMemo(() => {
+		const parsed = CreateVehicleSchema.safeParse(input);
+		return parsed.success ? {} : zodFieldErrors(parsed.error);
+	}, [input]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
+
+	const resetForm = useCallback(() => {
+		setName("");
+		setType("");
+		setLicensePlate("");
+		setYear("");
+		setMake("");
+		setModel("");
+		setColor("");
+		setStatus("active");
+		setNotes("");
+		setOdometer("");
+		resetErrors();
+		setSubmitError(null);
+		setGeoData(undefined);
+	}, [resetErrors]);
+
+	useEffect(() => {
+		if (!isModalOpen) {
+			resetForm();
+			setIsLoading(false);
 		}
-		setErrors(null);
+	}, [isModalOpen, resetForm]);
+
+	const handleChangeAddress = (result: GeocodeResult) => {
+		setGeoData({ address: result.address, coords: result.coords });
+	};
+	const handleClearAddress = () => setGeoData(undefined);
+
+	const invokeCreate = async () => {
+		if (isLoading) return;
+		if (!attempt()) return;
+		const result = CreateVehicleSchema.safeParse(input);
+		if (!result.success) return;
+		setSubmitError(null);
 		setIsLoading(true);
 		try {
 			await createVehicle(result.data);
@@ -106,51 +115,78 @@ export default function CreateVehicle({
 			resetForm();
 		} catch (err) {
 			console.error("Failed to create vehicle:", err);
+			setSubmitError(
+				errorMessage(err, "Couldn't create the vehicle. Try again.")
+			);
 		} finally {
 			setIsLoading(false);
 		}
 	};
 
-	const isFormValid = useMemo(
-		() => !!(name.trim() && type.trim() && licensePlate.trim()),
-		[name, type, licensePlate]
-	);
+	const controlProps = (key: string, base = INPUT) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!errors[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, errors[key]),
+		className: `${base} ${errors[key] ? FIELD_INVALID : ""}`,
+	});
+	const labelProps = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: errors[key],
+		className: LABEL,
+	});
 
-	const formContent = useMemo(
-		() => (
-			<div className="space-y-3 min-w-0">
+	return (
+		<FormWizardContainer
+			title="New Vehicle"
+			steps={[]}
+			currentStep={1}
+			visitedSteps={new Set([1])}
+			isLoading={isLoading}
+			isOpen={isModalOpen}
+			onClose={() => setIsModalOpen(false)}
+			onSubmit={invokeCreate}
+			submitLabel="Create Vehicle"
+		>
+			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
+				<FormErrorBanner message={submitError} />
 				{/* Name */}
 				<div>
-					<label className={LABEL}>Name *</label>
+					<FieldLabel {...labelProps("name")} required>
+						Name
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="e.g. Unit 4 — Service Van"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...controlProps("name")}
 					/>
-					<ErrorDisplay path="name" />
 				</div>
 
 				{/* Type + License Plate */}
 				<div className="grid grid-cols-2 gap-2">
-					<div>
-						<label className={LABEL}>Type *</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("type")} required>
+							Type
+						</FieldLabel>
 						<input
 							type="text"
 							placeholder="Van, Truck, Sedan…"
 							value={type}
 							onChange={(e) => setType(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("type")}
 						/>
-						<ErrorDisplay path="type" />
 					</div>
-					<div>
-						<label className={LABEL}>
-							License Plate / ID *
-						</label>
+					<div className="min-w-0">
+						<FieldLabel
+							{...labelProps("license_plate")}
+							required
+						>
+							License Plate / ID
+						</FieldLabel>
 						<input
 							type="text"
 							placeholder="e.g. ABC-1234 · UNIT-7"
@@ -158,10 +194,9 @@ export default function CreateVehicle({
 							onChange={(e) =>
 								setLicensePlate(e.target.value)
 							}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("license_plate")}
 						/>
-						<ErrorDisplay path="license_plate" />
 					</div>
 				</div>
 
@@ -176,95 +211,103 @@ export default function CreateVehicle({
 
 				{/* Year + Make + Model */}
 				<div className="grid grid-cols-4 gap-2">
-					<div>
-						<label className={LABEL}>Year</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("year")}>
+							Year
+						</FieldLabel>
 						<input
 							type="number"
 							placeholder="2021"
 							value={year}
 							onChange={(e) => setYear(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("year")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Make</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("make")}>
+							Make
+						</FieldLabel>
 						<input
 							type="text"
 							placeholder="Ford"
 							value={make}
 							onChange={(e) => setMake(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("make")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Model</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("model")}>
+							Model
+						</FieldLabel>
 						<input
 							type="text"
 							placeholder="Transit"
 							value={model}
 							onChange={(e) => setModel(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("model")}
 						/>
 					</div>
-					<div>
-						<label className={LABEL}>Miles</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("current_odometer_mi")}>
+							Miles
+						</FieldLabel>
 						<input
 							type="number"
 							placeholder="50000"
 							value={odometer}
-							onChange={(e) => setOdometer(e.target.value)}
-							className={INPUT}
+							onChange={(e) =>
+								setOdometer(e.target.value)
+							}
 							disabled={isLoading}
+							{...controlProps("current_odometer_mi")}
 						/>
 					</div>
 				</div>
 
 				{/* Color + Status */}
 				<div className="grid grid-cols-2 gap-2">
-					<div>
-						<label className={LABEL}>Color</label>
+					<div className="min-w-0">
+						<FieldLabel {...labelProps("color")}>
+							Color
+						</FieldLabel>
 						<input
 							type="text"
 							placeholder="Pearl White"
 							value={color}
 							onChange={(e) => setColor(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...controlProps("color")}
 						/>
 					</div>
 					<div>
 						<label className={LABEL}>Status</label>
-						<select
+						<Dropdown
 							value={status}
-							onChange={(e) =>
-								setStatus(
-									e.target.value as
+							onChange={(v) => setStatus(
+									v as
 										| "active"
 										| "inactive"
-								)
-							}
-							className={INPUT}
+								)}
 							disabled={isLoading}
-						>
-							<option value="active">Active</option>
-							<option value="inactive">Inactive</option>
-						</select>
+							entries={
+								<>
+									<option value="active">Active</option>
+									<option value="inactive">Inactive</option>
+								</>
+							}
+						/>
 					</div>
 				</div>
 
-				<div
-					className="relative min-w-0"
-					style={{ zIndex: 50 }}
-				>
-					<label className={LABEL}>Stored at</label>
+				<div className="relative min-w-0" style={{ zIndex: 50 }}>
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`} className={LABEL}>Stored at</FieldLabel>
 					<AddressForm
+						id={`${fid}-address`}
 						mode={geoData ? "edit" : "create"}
-						originalValue={
-							geoData?.address || ""
-						}
+						originalValue={geoData?.address || ""}
 						originalCoords={geoData?.coords}
 						dropdownPosition="above"
 						handleChange={handleChangeAddress}
@@ -274,48 +317,16 @@ export default function CreateVehicle({
 
 				{/* Notes */}
 				<div>
-					<label className={LABEL}>Notes</label>
+					<FieldLabel {...labelProps("notes")}>Notes</FieldLabel>
 					<textarea
 						placeholder="Optional internal notes…"
 						value={notes}
 						onChange={(e) => setNotes(e.target.value)}
 						disabled={isLoading}
-						className="border border-border px-2.5 py-1.5 w-full h-16 rounded bg-base text-primary text-sm resize-none focus:border-primary focus:outline-none transition-colors min-w-0"
+						{...controlProps("notes", TEXTAREA)}
 					/>
 				</div>
 			</div>
-		),
-		[
-			name,
-			type,
-			licensePlate,
-			year,
-			make,
-			model,
-			color,
-			status,
-			notes,
-			odometer,
-			isLoading,
-			errors,
-			geoData,
-		]
-	);
-
-	return (
-		<FormWizardContainer
-			title="New Vehicle"
-			steps={[]}
-			currentStep={1}
-			visitedSteps={new Set([1])}
-			isLoading={isLoading}
-			isOpen={isModalOpen}
-			onClose={() => setIsModalOpen(false)}
-			onSubmit={invokeCreate}
-			canGoNext={isFormValid}
-			submitLabel="Create Vehicle"
-		>
-			{formContent}
 		</FormWizardContainer>
 	);
 }

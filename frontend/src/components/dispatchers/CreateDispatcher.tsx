@@ -1,14 +1,17 @@
-﻿import { useState, useEffect, useMemo, useCallback } from "react";
+﻿import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import { Link } from "react-router-dom";
 import { isAxiosError } from "axios";
-import type { ZodError } from "zod";
 import { CreateDispatcherSchema, type CreateDispatcherInput } from "../../types/dispatchers";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import PasswordSetField from "../ui/forms/PasswordSetField";
 import { useOrgRolesQuery } from "../../hooks/useOrgRoles";
 import { FormErrorBanner } from "../ui/forms/FormErrorBanner";
+import { FIELD_INVALID, FieldLabel, describedBy } from "../ui/forms/FormField";
+import { useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
 import { errorMessage } from "../../util/util";
 import { usePermission } from "../../hooks/usePermission";
+import { INPUT, LABEL } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
 interface CreateDispatcherProps {
 	isModalOpen: boolean;
@@ -16,55 +19,80 @@ interface CreateDispatcherProps {
 	createDispatcher: (input: CreateDispatcherInput) => Promise<string>;
 }
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
-const LABEL =
-	"block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-
 const CreateDispatcher = ({
 	isModalOpen,
 	setIsModalOpen,
 	createDispatcher,
 }: CreateDispatcherProps) => {
-    const [name, setName] = useState("");
-    const [email, setEmail] = useState("");
-    const [phone, setPhone] = useState("");
-    const [title, setTitle] = useState("");
-    const [description, setDescription] = useState("");
-    const [organizationRoleId, setOrganizationRoleId] = useState<string | null>(null);
-    const [isLoading, setIsLoading] = useState(false);
-    const [errors, setErrors] = useState<ZodError | null>(null);
-    const [password, setPassword] = useState("");
-    const [choosePassword, setChoosePassword] = useState(false);
+	const fid = useId();
+	const [name, setName] = useState("");
+	const [email, setEmail] = useState("");
+	const [phone, setPhone] = useState("");
+	const [title, setTitle] = useState("");
+	const [description, setDescription] = useState("");
+	const [organizationRoleId, setOrganizationRoleId] = useState<string | null>(null);
+	const [isLoading, setIsLoading] = useState(false);
+	const [password, setPassword] = useState("");
+	const [choosePassword, setChoosePassword] = useState(false);
 
-    const { data: roles } = useOrgRolesQuery();
-    const dispatcherRoles = useMemo(() => (roles ?? []).filter((r) => r.base_tier === "dispatcher"), [roles]);
+	const { data: roles } = useOrgRolesQuery();
+	const dispatcherRoles = useMemo(
+		() => (roles ?? []).filter((r) => r.base_tier === "dispatcher"),
+		[roles]
+	);
 
-    useEffect(() => {
-        if (isModalOpen && dispatcherRoles.length > 0 && organizationRoleId === null) {
-            const defaultRole = dispatcherRoles.find((r) => r.is_default);
-            if (defaultRole) setOrganizationRoleId(defaultRole.id);
-        }
-    }, [isModalOpen, dispatcherRoles, organizationRoleId]);
+	useEffect(() => {
+		if (isModalOpen && dispatcherRoles.length > 0 && organizationRoleId === null) {
+			const defaultRole = dispatcherRoles.find((r) => r.is_default);
+			if (defaultRole) setOrganizationRoleId(defaultRole.id);
+		}
+	}, [isModalOpen, dispatcherRoles, organizationRoleId]);
 
-    const [submitError, setSubmitError] = useState<string | null>(null);
-    const [seatLimit, setSeatLimit] = useState(false);
-    const canRequestSeats = usePermission("manage_organization");
+	const [submitError, setSubmitError] = useState<string | null>(null);
+	const [seatLimit, setSeatLimit] = useState(false);
+	const canRequestSeats = usePermission("manage_organization");
 	const canManageRoles = usePermission("manage_roles");
 
-    const resetForm = useCallback(() => {
-        setName("");
-        setEmail("");
-        setPhone("");
-        setTitle("");
-        setDescription("");
-        setErrors(null);
-        setPassword("");
-        setChoosePassword(false);
-        setOrganizationRoleId(null);
-        setSubmitError(null);
-        setSeatLimit(false);
-    }, []);
+	const newDispatcher = useMemo<CreateDispatcherInput>(
+		() => ({
+			name: name.trim(),
+			email: email.trim(),
+			phone: phone.trim(),
+			password: choosePassword ? password.trim() : undefined,
+			title: title.trim(),
+			description: description.trim(),
+			organization_role_id: organizationRoleId,
+		}),
+		[
+			name,
+			email,
+			phone,
+			choosePassword,
+			password,
+			title,
+			description,
+			organizationRoleId,
+		]
+	);
+	const fieldErrors = useMemo(() => {
+		const parsed = CreateDispatcherSchema.safeParse(newDispatcher);
+		return parsed.success ? {} : zodFieldErrors(parsed.error);
+	}, [newDispatcher]);
+	const { shown: errors, attempt, reset: resetErrors } = useRevealedErrors(fieldErrors);
+
+	const resetForm = useCallback(() => {
+		setName("");
+		setEmail("");
+		setPhone("");
+		setTitle("");
+		setDescription("");
+		resetErrors();
+		setPassword("");
+		setChoosePassword(false);
+		setOrganizationRoleId(null);
+		setSubmitError(null);
+		setSeatLimit(false);
+	}, [resetErrors]);
 
 	useEffect(() => {
 		if (!isModalOpen) {
@@ -75,24 +103,8 @@ const CreateDispatcher = ({
 
 	const invokeCreate = async () => {
 		if (isLoading) return;
+		if (!attempt()) return;
 
-        const newDispatcher: CreateDispatcherInput = {
-            name: name.trim(),
-            email: email.trim(),
-            phone: phone.trim(),
-            password: choosePassword ? password.trim() : undefined,
-            title: title.trim(),
-            description: description.trim(),
-            organization_role_id: organizationRoleId,
-        };
-
-		const parseResult = CreateDispatcherSchema.safeParse(newDispatcher);
-		if (!parseResult.success) {
-			setErrors(parseResult.error);
-			return;
-		}
-
-		setErrors(null);
 		setSubmitError(null);
 		setSeatLimit(false);
 		setIsLoading(true);
@@ -101,45 +113,43 @@ const CreateDispatcher = ({
 			setIsModalOpen(false);
 			resetForm();
 		} catch (error) {
-			setSubmitError(errorMessage(error, "Couldn't add the dispatcher. Try again."));
-			setSeatLimit(isAxiosError(error) && error.response?.data?.error?.code === "SEAT_LIMIT_REACHED");
+			setSubmitError(
+				errorMessage(error, "Couldn't add the dispatcher. Try again.")
+			);
+			setSeatLimit(
+				isAxiosError(error) &&
+					error.response?.data?.error?.code === "SEAT_LIMIT_REACHED"
+			);
 		} finally {
 			setIsLoading(false);
 		}
 	};
 
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		if (!errors) return null;
-		const fieldErrors = errors.issues.filter((err) => err.path[0] === path);
-		if (fieldErrors.length === 0) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p
-						key={idx}
-						className="text-error-text text-xs leading-tight"
-					>
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
-	};
+	const inputProps = (key: string) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!errors[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, errors[key]),
+		className: `${INPUT} ${errors[key] ? FIELD_INVALID : ""}`,
+	});
+	const labelProps = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: errors[key],
+		className: LABEL,
+	});
 
-	const isFormValid = useMemo(
-		() =>
-			!!(
-				name.trim() &&
-				email.trim() &&
-				phone.trim() &&
-				title.trim() &&
-				(!choosePassword || password.trim())
-			),
-		[name, email, phone, title, choosePassword, password]
-	);
-
-	const formContent = useMemo(
-		() => (
+	return (
+		<FormWizardContainer
+			title="Create Dispatcher"
+			steps={[]}
+			currentStep={1}
+			visitedSteps={new Set([1])}
+			isLoading={isLoading}
+			isOpen={isModalOpen}
+			onClose={() => setIsModalOpen(false)}
+			onSubmit={invokeCreate}
+			submitLabel="Create Dispatcher"
+		>
 			<div className="space-y-2 lg:space-y-3 xl:space-y-4 min-w-0">
 				<FormErrorBanner message={submitError} className="mb-2" />
 				{seatLimit && canRequestSeats && (
@@ -152,75 +162,85 @@ const CreateDispatcher = ({
 				)}
 				{/* Name */}
 				<div className="min-w-0">
-					<label className={LABEL}>Full Name *</label>
+					<FieldLabel {...labelProps("name")} required>
+						Full Name
+					</FieldLabel>
 					<input
 						type="text"
 						placeholder="Full Name"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						className={INPUT}
 						disabled={isLoading}
+						{...inputProps("name")}
 					/>
-					<ErrorDisplay path="name" />
 				</div>
 
 				{/* Email + Phone */}
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 min-w-0">
 					<div className="min-w-0">
-						<label className={LABEL}>Email *</label>
+						<FieldLabel {...labelProps("email")} required>
+							Email
+						</FieldLabel>
 						<input
 							type="email"
 							placeholder="email@example.com"
 							value={email}
 							onChange={(e) => setEmail(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("email")}
 						/>
-						<ErrorDisplay path="email" />
 					</div>
 					<div className="min-w-0">
-						<label className={LABEL}>Phone *</label>
+						<FieldLabel {...labelProps("phone")} required>
+							Phone
+						</FieldLabel>
 						<input
 							type="tel"
 							placeholder="(555) 123-4567"
 							value={phone}
 							onChange={(e) => setPhone(e.target.value)}
-							className={INPUT}
 							disabled={isLoading}
+							{...inputProps("phone")}
 						/>
-						<ErrorDisplay path="phone" />
 					</div>
 				</div>
 
-                {/* Title */}
-                <div className="min-w-0">
-                    <label className={LABEL}>Title *</label>
-                    <input
-                        type="text"
-                        placeholder="e.g. Senior Dispatcher"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        className={INPUT}
-                        disabled={isLoading}
-                    />
-                    <ErrorDisplay path="title" />
-                </div>
+				{/* Title */}
+				<div className="min-w-0">
+					<FieldLabel {...labelProps("title")} required>
+						Title
+					</FieldLabel>
+					<input
+						type="text"
+						placeholder="e.g. Senior Dispatcher"
+						value={title}
+						onChange={(e) => setTitle(e.target.value)}
+						disabled={isLoading}
+						{...inputProps("title")}
+					/>
+				</div>
 
-                {/* Role */}
-                {canManageRoles && (
+				{/* Role */}
+				{canManageRoles && (
 					<div className="min-w-0">
 						<label className={LABEL}>Role</label>
-						<select
+						<Dropdown
 							value={organizationRoleId ?? ""}
-							onChange={(e) => setOrganizationRoleId(e.target.value || null)}
-							className={INPUT}
+							onChange={(v) => setOrganizationRoleId(
+									v || null
+								)}
 							disabled={isLoading}
-						>
-							<option value="">— No Role —</option>
-							{dispatcherRoles.map((r) => (
-								<option key={r.id} value={r.id}>{r.name}</option>
-							))}
-						</select>
+							entries={
+								<>
+									<option value="">— No Role —</option>
+									{dispatcherRoles.map((r) => (
+										<option key={r.id} value={r.id}>
+											{r.name}
+										</option>
+									))}
+								</>
+							}
+						/>
 					</div>
 				)}
 
@@ -243,45 +263,9 @@ const CreateDispatcher = ({
 					onPasswordChange={setPassword}
 					disabled={isLoading}
 					description="Otherwise the user sets one from their invite email"
-					errorMessages={errors?.issues
-						.filter((e) => e.path[0] === "password")
-						.map((e) => e.message)}
+					error={errors.password}
 				/>
 			</div>
-		),
-		[
-			name,
-			email,
-			phone,
-			title,
-			description,
-			isLoading,
-			errors,
-			choosePassword,
-			password,
-			organizationRoleId,
-			dispatcherRoles,
-			ErrorDisplay,
-			submitError,
-			seatLimit,
-			canRequestSeats,
-		]
-	);
-
-	return (
-		<FormWizardContainer
-			title="Create Dispatcher"
-			steps={[]}
-			currentStep={1}
-			visitedSteps={new Set([1])}
-			isLoading={isLoading}
-			isOpen={isModalOpen}
-			onClose={() => setIsModalOpen(false)}
-			onSubmit={invokeCreate}
-			canGoNext={isFormValid}
-			submitLabel="Create Dispatcher"
-		>
-			{formContent}
 		</FormWizardContainer>
 	);
 };

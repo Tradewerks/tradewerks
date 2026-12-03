@@ -16,6 +16,7 @@ import {
 } from "./adjustmentDraft";
 import type { Dispute, DisputeKind, DisputeResolution } from "../../types/disputes";
 import { errorMessage, formatCurrency } from "../../util/util";
+import { FormFooterError } from "../ui/forms/FormFooterError";
 
 interface DisputeModalProps {
 	/** Passed straight through to FullPopup's `isModalOpen` — this component stays
@@ -268,7 +269,6 @@ export default function DisputeModal({
 							<div>
 								<label className="block text-xs font-medium text-text-tertiary uppercase tracking-wide mb-2">
 									Which lines are contested?
-									(optional)
 								</label>
 								<div className="space-y-1.5 max-h-56 overflow-y-auto">
 									{lineItems.map((line) => {
@@ -418,9 +418,7 @@ export default function DisputeModal({
 								className="block text-xs font-medium text-text-tertiary uppercase tracking-wide mb-2"
 							>
 								Resolution note
-								{repealSelected
-									? " (required)"
-									: " (optional)"}
+								{repealSelected && <span aria-hidden> *</span>}
 							</label>
 							<textarea
 								id={noteFieldId}
@@ -441,39 +439,30 @@ export default function DisputeModal({
 						</div>
 					</>
 				)}
-
-				{errorText && (
-					<div className="flex items-center gap-2 p-3 bg-error/10 border border-error/20 rounded-md">
-						<AlertTriangle
-							size={14}
-							className="text-error-text flex-shrink-0"
-						/>
-						<p className="text-sm text-error-text">
-							{errorText}
-						</p>
-					</div>
-				)}
 			</div>
 
 			{/* Footer */}
-			<div className="flex flex-shrink-0 items-center justify-end gap-3 px-6 py-4 border-t border-border-subtle">
-				<button
-					onClick={handleClose}
-					disabled={isPending}
-					className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary hover:bg-surface rounded-md transition-colors duration-150 ease-out disabled:opacity-50"
-				>
-					Cancel
-				</button>
-				<button
-					onClick={handleSubmit}
-					disabled={submitDisabled}
-					className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed ${submitClass}`}
-				>
-					{isPending && (
-						<Loader2 size={14} className="animate-spin" />
-					)}
-					{submitLabel()}
-				</button>
+			<div className="flex flex-shrink-0 items-center justify-between gap-3 px-6 py-4 border-t border-border-subtle">
+				<FormFooterError message={errorText} />
+				<div className="flex flex-shrink-0 items-center gap-3">
+					<button
+						onClick={handleClose}
+						disabled={isPending}
+						className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary hover:bg-surface rounded-md transition-colors duration-150 ease-out disabled:opacity-50"
+					>
+						Cancel
+					</button>
+					<button
+						onClick={handleSubmit}
+						disabled={submitDisabled}
+						className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed ${submitClass}`}
+					>
+						{isPending && (
+							<Loader2 size={14} className="animate-spin" />
+						)}
+						{submitLabel()}
+					</button>
+				</div>
 			</div>
 		</div>
 	);

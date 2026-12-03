@@ -145,6 +145,23 @@ export const scanQuerySchema = z.object({
 
 export type ScanQueryInput = z.infer<typeof scanQuerySchema>;
 
+// Blank fields are skipped rather than rejected: the form checks whatever the
+// user has typed so far, which is often just the name.
+export const duplicateCheckQuerySchema = z.object({
+	name: z.string().trim().max(255).optional().default(""),
+	sku: z.string().trim().max(100).optional().default(""),
+	barcode: z.string().trim().max(200).optional().default(""),
+	exclude_id: z.string().uuid().optional(),
+});
+
+export type DuplicateCheckQuery = z.infer<typeof duplicateCheckQuerySchema>;
+
+export const fieldValuesQuerySchema = z.object({
+	field: z.enum(["category", "location"]),
+});
+
+export type FieldValuesQuery = z.infer<typeof fieldValuesQuerySchema>;
+
 // GET /inventory/:id/usage — offset pagination (not cursor) because rows are a
 // GROUP BY aggregate per job+client, not raw ledger rows with a stable id to
 // cursor on. limit default 20, clamped to 100 in the controller (same clamp

@@ -1,12 +1,14 @@
-﻿import { useRef, useState, useEffect } from "react";
+﻿import { useRef, useState, useEffect, useId } from "react";
+import { FieldLabel } from "../ui/forms/FormField";
+import { LABEL } from "../ui/forms/fieldStyles";
 import FullPopup from "../ui/FullPopup";
 import { type CreateJobInput } from "../../types/jobs";
-import { PriorityValues } from "../../types/common";
+import { PriorityValues, type Priority } from "../../types/common";
 import type { Quote } from "../../types/quotes";
 import type { Coordinates, GeocodeResult } from "../../types/location";
-import Dropdown from "../ui/Dropdown";
 import AddressForm from "../ui/AddressForm";
 import { RotateCcw } from "lucide-react";
+import { PrioritySelect } from "../ui/forms/PrioritySelect";
 
 interface ConvertToJobProps {
 	isModalOpen: boolean;
@@ -38,6 +40,7 @@ export default function ConvertToJob({
 	});
 
 	const [dirty, setDirty] = useState<Record<string, boolean>>({});
+	const addressId = useId();
 	const setFieldDirty = (key: string, isDirty: boolean) => {
 		setDirty((prev) => {
 			if (prev[key] === isDirty) return prev;
@@ -127,16 +130,6 @@ export default function ConvertToJob({
 		);
 		setFieldDirty("address", false);
 	};
-
-	const priorityEntries = (
-		<>
-			{PriorityValues.map((v) => (
-				<option key={v} value={v} className="text-black">
-					{v}
-				</option>
-			))}
-		</>
-	);
 
 	const invokeConvert = async () => {
 		if (!nameRef.current || !descRef.current || !priorityRef.current || isLoading)
@@ -326,11 +319,12 @@ export default function ConvertToJob({
 
 				{/* Address */}
 				<div className="relative" style={{ zIndex: 50 }}>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Job Address *
-					</label>
+					<FieldLabel htmlFor={addressId} required className={LABEL}>
+						Job Address
+					</FieldLabel>
 					<div className="relative">
 						<AddressForm
+							id={addressId}
 							mode="edit"
 							originalValue={originalsRef.current.address}
 							originalCoords={originalsRef.current.coords}
@@ -351,44 +345,29 @@ export default function ConvertToJob({
 				</div>
 
 				{/* Priority */}
-				<div>
-					<label className="block mb-0.5 lg:mb-1 text-xs font-medium text-text-tertiary uppercase tracking-wider">
-						Priority
-					</label>
-					<div className="relative">
-						<Dropdown
-							refToApply={priorityRef}
-							entries={priorityEntries}
-							defaultValue={originalsRef.current.priority}
-							onChange={(val) =>
-								setFieldDirty(
-									"priority",
-									val !==
-										originalsRef.current
-											.priority
-								)
-							}
-						/>
-						{dirty.priority && (
+				<PrioritySelect
+					refToApply={priorityRef}
+					defaultValue={originalsRef.current.priority as Priority}
+					onChange={(val) =>
+						setFieldDirty("priority", val !== originalsRef.current.priority)
+					}
+					trailing={
+						dirty.priority && (
 							<button
 								type="button"
 								title="Undo"
 								onClick={() => {
 									if (priorityRef.current)
-										priorityRef.current.value =
-											originalsRef.current.priority;
-									setFieldDirty(
-										"priority",
-										false
-									);
+										priorityRef.current.value = originalsRef.current.priority;
+									setFieldDirty("priority", false);
 								}}
 								className="absolute right-9 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary transition-colors"
 							>
 								<RotateCcw size={14} />
 							</button>
-						)}
-					</div>
-				</div>
+						)
+					}
+				/>
 
 				{/* Note */}
 				<div className="p-3 bg-warning-bg border border-warning-border rounded-md">

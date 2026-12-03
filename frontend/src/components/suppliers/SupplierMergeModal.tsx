@@ -4,10 +4,11 @@ import FullPopup from "../ui/FullPopup";
 import { useToast } from "../ui/useToast";
 import { useMergeSuppliers } from "../../hooks/useSuppliers";
 import type { Supplier, SupplierMergeResult } from "../../types/suppliers";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { errorMessage } from "../../util/util";
+import { LABEL } from "../ui/forms/fieldStyles";
+import Dropdown from "../ui/Dropdown";
 
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors disabled:opacity-60";
 const BTN_GHOST =
 	"inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border bg-transparent text-sm font-medium text-text-tertiary hover:text-text-primary hover:bg-surface hover:border-border-strong transition-colors whitespace-nowrap";
 const BTN_CONFIRM =
@@ -59,7 +60,7 @@ export default function SupplierMergeModal({
 			onMerged?.(result);
 			onClose();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to merge suppliers");
+			setError(errorMessage(e, "Failed to merge suppliers"));
 		}
 	};
 
@@ -90,25 +91,27 @@ export default function SupplierMergeModal({
 
 				<div>
 					<label className={LABEL}>Merge into</label>
-					<select
+					<Dropdown
 						value={targetId}
-						onChange={(e) => setTargetId(e.target.value)}
+						onChange={(v) => setTargetId(v)}
 						aria-label="Merge target"
-						className={INPUT}
 						disabled={mergeMutation.isPending}
-					>
-						<option value="">Select a supplier…</option>
-						{candidates.map((s) => (
-							<option key={s.id} value={s.id}>
-								{s.name}
-							</option>
-						))}
-					</select>
+						entries={
+							<>
+								<option value="">Select a supplier…</option>
+								{candidates.map((s) => (
+									<option key={s.id} value={s.id}>
+										{s.name}
+									</option>
+								))}
+							</>
+						}
+					/>
 				</div>
 			</div>
 
 			<div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-base flex-shrink-0">
-				{error ? <p className="text-xs text-error-text">{error}</p> : <span />}
+				<FormFooterError message={error} />
 				<div className="flex items-center gap-2">
 					<button
 						type="button"

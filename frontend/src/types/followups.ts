@@ -195,25 +195,25 @@ export interface EnrollInput {
 const FollowupStepSchema = z.object({
 	category: z.enum(EmailTemplateCategoryValues as [EmailTemplateCategory, ...EmailTemplateCategory[]]),
 	step_order: z.number().int().min(1),
-	delay_amount: z.number().int().min(0, "Delay must be 0 or more"),
+	delay_amount: z.number().int().min(0, "Must be 0 or more"),
 	delay_unit: z.enum(DelayUnitValues as [DelayUnit, ...DelayUnit[]]),
 	condition: z.enum(FollowupStepConditionValues as [FollowupStepCondition, ...FollowupStepCondition[]]),
 });
 
 export const CreateSequenceSchema = z.object({
-	name: z.string().min(1, "Name is required"),
+	name: z.string().min(1, "Required"),
 	description: z.string().nullable().optional(),
 	trigger_type: z.enum(FollowupTriggerTypeValues as [FollowupTriggerType, ...FollowupTriggerType[]]),
 	stop_on_open: z.boolean(),
 	is_active: z.boolean(),
-	steps: z.array(FollowupStepSchema).min(1, "At least one step is required"),
+	steps: z.array(FollowupStepSchema).min(1, "Add at least one step"),
 });
 
 export const EnrollSchema = z.object({
 	sequence_id: z.string().min(1, "Select a sequence"),
 	client_id: z.string().min(1, "Select a client"),
 	contact_id: z.string().nullable().optional(),
-	recipient_email: z.string().email("Invalid email address").nullable().optional().or(z.literal("")),
+	recipient_email: z.string().email("Invalid email").nullable().optional().or(z.literal("")),
 	scheduled_at: z.string().nullable().optional(),
 });
 

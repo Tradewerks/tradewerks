@@ -528,6 +528,58 @@ export const adjustStock = async (
 	return response.data.data!;
 };
 
+export interface DuplicateMatch {
+	id: string;
+	name: string;
+	sku: string | null;
+	is_active: boolean;
+	provisional: boolean;
+}
+
+export interface DuplicateCheckResult {
+	exact_name: DuplicateMatch[];
+	similar_name: DuplicateMatch[];
+	sku: DuplicateMatch | null;
+	barcode: DuplicateMatch | null;
+}
+
+export const checkInventoryDuplicates = async (params: {
+	name: string;
+	sku: string;
+	barcode: string;
+	exclude_id?: string;
+}): Promise<DuplicateCheckResult> => {
+	const response = await api.get<ApiResponse<DuplicateCheckResult>>("/inventory/duplicate-check", {
+		params: queryParams({
+			name: params.name || undefined,
+			sku: params.sku || undefined,
+			barcode: params.barcode || undefined,
+			exclude_id: params.exclude_id,
+		}),
+	});
+
+	if (!response.data.success || !response.data.data) {
+		throw new Error(response.data.error?.message || "Failed to check for duplicates");
+	}
+
+	return response.data.data;
+};
+
+/** Distinct category or location values in use, for the item form's suggestions. */
+export const getInventoryFieldValues = async (
+	field: "category" | "location",
+): Promise<string[]> => {
+	const response = await api.get<ApiResponse<string[]>>("/inventory/field-values", {
+		params: { field },
+	});
+
+	if (!response.data.success || !response.data.data) {
+		throw new Error(response.data.error?.message || "Failed to load suggestions");
+	}
+
+	return response.data.data;
+};
+
 export const scanInventoryItem = async (code: string): Promise<InventoryItem> => {
 	const response = await api.get<ApiResponse<InventoryItem>>("/inventory/scan", {
 		params: { code },

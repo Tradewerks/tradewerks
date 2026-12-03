@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { isAxiosError } from "axios";
 import type { InventoryItem } from "../../../types/inventory";
 import type { ReceiveInventoryInput } from "../../../types/tracking";
 import { useReceiveInventoryMutation } from "../../../hooks/useTracking";
@@ -11,16 +10,17 @@ import BatchCaptureFields, { type BatchCaptureValue } from "./BatchCaptureFields
 import { isStorableStockQty } from "../stockQtyPrecision";
 import SupplierPicker from "../SupplierPicker";
 import type { SupplierCapture } from "../../../types/suppliers";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../../ui/forms/FormField";
+import { FormFooterError } from "../../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../../ui/forms/formErrors";
+import { errorMessage } from "../../../util/util";
+import { INPUT, LABEL } from "../../ui/forms/fieldStyles";
 
 interface ReceiveStockModalProps {
 	isOpen: boolean;
 	onClose: () => void;
 	item: Pick<InventoryItem, "id" | "name" | "is_serialized" | "is_batch_tracked">;
 }
-
-const INPUT =
-	"w-full px-3 py-2 bg-surface border border-border rounded-md text-text-primary focus:outline-none focus:ring-2 focus:ring-primary";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
 
 const emptyBatch: BatchCaptureValue = {
 	mode: "new",
@@ -51,6 +51,32 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 	const receiveMutation = useReceiveInventoryMutation(item.id);
 	const addToLabelQueue = useLabelQueueStore((s) => s.add);
 	const toast = useToast();
+	const formRef = useRef<HTMLFormElement>(null);
+
+	// Mirrors the backend: z.number().positive() + isStorableStockQty, and the
+	// controller's whole-number rule for serialized items.
+	const parsedQty = Number(qty.trim());
+	const qtyError =
+		qty.trim() === "" || !Number.isFinite(parsedQty) || parsedQty <= 0
+			? "Must be more than 0"
+			: item.is_serialized && !Number.isInteger(parsedQty)
+				? "Whole units only (serialized)"
+				: !isStorableStockQty(parsedQty)
+					? "Max 2 decimals"
+					: null;
+	const parsedUnitCost = unitCost.trim() === "" ? null : Number(unitCost);
+	const unitCostError =
+		parsedUnitCost != null && (!Number.isFinite(parsedUnitCost) || parsedUnitCost < 0)
+			? "0 or more, or leave blank"
+			: null;
+	const fieldErrors: FieldErrors = {};
+	if (qtyError) fieldErrors.qty = qtyError;
+	if (unitCostError) fieldErrors.unitCost = unitCostError;
+	const getFormRoot = useCallback(() => formRef.current, []);
+	const { shown, attempt, reset: resetReveal } = useRevealedErrors(fieldErrors, getFormRoot);
+	// Serial entry needs a whole count to size itself by; while the field is
+	// blank or invalid it sizes to nothing rather than a guessed 1.
+	const serialTarget = qtyError == null && Number.isInteger(parsedQty) ? parsedQty : 0;
 
 	// Reset to a clean slate every time the modal opens so a prior receive's
 	// values never leak into the next one.
@@ -63,35 +89,18 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 			setUnitCost("");
 			setSupplier({});
 			setError(null);
+			resetReveal();
 		}
-	}, [isOpen, item.id]);
+	}, [isOpen, item.id, resetReveal]);
 
 	if (!isOpen) return null;
-
-	// Mirrors the backend: z.number().positive() + isStorableStockQty, and the
-	// controller's whole-number rule for serialized items.
-	const parsedQty = Number(qty.trim());
-	const qtyError =
-		qty.trim() === "" || !Number.isFinite(parsedQty) || parsedQty <= 0
-			? "Quantity must be greater than 0."
-			: item.is_serialized && !Number.isInteger(parsedQty)
-				? "Quantity must be a whole number of units for a serialized item."
-				: !isStorableStockQty(parsedQty)
-					? "Quantity must be to two decimal places."
-					: null;
-	// Serial entry needs a whole count to size itself by; while the field is
-	// blank or invalid it sizes to nothing rather than a guessed 1.
-	const serialTarget = qtyError == null && Number.isInteger(parsedQty) ? parsedQty : 0;
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
 		if (receiveMutation.isPending) return;
 		setError(null);
 
-		if (qtyError) {
-			setError(qtyError);
-			return;
-		}
+		if (!attempt()) return;
 		// Mirrors handleAdvanceFromCapture's guards in CreateInventoryItem.
 		// Auto-assign skips the per-unit entry (the backend synthesizes them).
 		if (item.is_serialized && !autoSerial && serialValues.length !== serialTarget) {
@@ -102,12 +111,6 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 		}
 		if (item.is_batch_tracked && batchValue.mode === "new" && !batchValue.batch_number.trim()) {
 			setError("Enter a batch/lot number.");
-			return;
-		}
-
-		const parsedUnitCost = unitCost.trim() === "" ? null : Number(unitCost);
-		if (parsedUnitCost != null && (!Number.isFinite(parsedUnitCost) || parsedUnitCost < 0)) {
-			setError("Unit cost must be 0 or more, or left blank.");
 			return;
 		}
 
@@ -166,11 +169,7 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 			onClose();
 		} catch (err) {
 			console.error("Failed to receive stock:", err);
-			let axiosMsg: string | undefined;
-			if (isAxiosError(err)) {
-				axiosMsg = err.response?.data?.error?.message;
-			}
-			const message = axiosMsg || (err instanceof Error ? err.message : "Failed to receive stock");
+			const message = errorMessage(err, "Failed to receive stock");
 			setError(message);
 			toast.error(message);
 		}
@@ -198,12 +197,22 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 				    this form, rather than the browser's generic step/min tooltip. The form
 				    is the flex column so the buttons stay inside it and still submit,
 				    while only the fields scroll. */}
-				<form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+				<form
+					ref={formRef}
+					onSubmit={handleSubmit}
+					noValidate
+					className="flex min-h-0 flex-1 flex-col"
+				>
 					<div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6">
 						<div>
-							<label htmlFor="receive-qty" className={LABEL}>
+							<FieldLabel
+								htmlFor="receive-qty"
+								messageId="receive-qty-msg"
+								error={shown.qty}
+								className={LABEL}
+							>
 								Quantity
-							</label>
+							</FieldLabel>
 							<input
 								id="receive-qty"
 								type="number"
@@ -212,7 +221,9 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 								inputMode={item.is_serialized ? "numeric" : "decimal"}
 								value={qty}
 								onChange={(e) => setQty(e.target.value)}
-								className={INPUT}
+								aria-invalid={!!shown.qty}
+								aria-describedby={describedBy("receive-qty-msg", shown.qty)}
+								className={`${INPUT} ${shown.qty ? FIELD_INVALID : ""}`}
 							/>
 							{item.is_serialized && (
 								<p className="text-xs text-text-muted mt-1">
@@ -224,9 +235,14 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 						</div>
 
 						<div>
-							<label htmlFor="receive-unit-cost" className={LABEL}>
-								Unit cost paid <span className="normal-case">(optional)</span>
-							</label>
+							<FieldLabel
+								htmlFor="receive-unit-cost"
+								messageId="receive-unit-cost-msg"
+								error={shown.unitCost}
+								className={LABEL}
+							>
+								Unit cost paid
+							</FieldLabel>
 							<input
 								id="receive-unit-cost"
 								type="number"
@@ -235,7 +251,9 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 								placeholder="—"
 								value={unitCost}
 								onChange={(e) => setUnitCost(e.target.value)}
-								className={INPUT}
+								aria-invalid={!!shown.unitCost}
+								aria-describedby={describedBy("receive-unit-cost-msg", shown.unitCost)}
+								className={`${INPUT} ${shown.unitCost ? FIELD_INVALID : ""}`}
 							/>
 							<p className="text-xs text-text-muted mt-1">
 								What the supplier billed per unit on this receipt. Leave blank if
@@ -281,29 +299,28 @@ export default function ReceiveStockModal({ isOpen, onClose, item }: ReceiveStoc
 						{item.is_batch_tracked && (
 							<BatchCaptureFields itemId={item.id} value={batchValue} onChange={setBatchValue} />
 						)}
-
-						{error && (
-							<p className="text-sm text-error-text bg-error-bg border border-error-border rounded-md px-3 py-2">
-								{error}
-							</p>
-						)}
 					</div>
 
-					<div className="flex shrink-0 gap-3 px-6 pt-4 pb-6">
-						<button
-							type="button"
-							onClick={onClose}
-							className="flex-1 px-4 py-2 bg-surface hover:bg-surface-raised text-text-primary rounded-md transition-colors"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={receiveMutation.isPending}
-							className="flex-1 px-4 py-2 bg-primary-hover hover:bg-primary-active disabled:bg-primary-disabled disabled:cursor-not-allowed text-on-primary rounded-md transition-colors"
-						>
-							{receiveMutation.isPending ? "Receiving…" : "Receive Stock"}
-						</button>
+					{/* Capture-count and batch errors have no single field to sit beside,
+					    so they share the footer's error slot with save failures. */}
+					<div className="flex shrink-0 items-center justify-between gap-3 px-6 pt-4 pb-6">
+						<FormFooterError message={error} />
+						<div className="flex shrink-0 gap-3">
+							<button
+								type="button"
+								onClick={onClose}
+								className="px-4 py-2 bg-surface hover:bg-surface-raised text-text-primary rounded-md transition-colors"
+							>
+								Cancel
+							</button>
+							<button
+								type="submit"
+								disabled={receiveMutation.isPending}
+								className="px-4 py-2 bg-primary-hover hover:bg-primary-active disabled:bg-primary-disabled disabled:cursor-not-allowed text-on-primary rounded-md transition-colors"
+							>
+								{receiveMutation.isPending ? "Receiving…" : "Receive Stock"}
+							</button>
+						</div>
 					</div>
 				</form>
 			</div>

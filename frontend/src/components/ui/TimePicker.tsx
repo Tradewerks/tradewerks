@@ -1,12 +1,15 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Clock } from "lucide-react";
+import { FIELD_INVALID } from "./forms/FormField";
 
 interface TimePickerProps {
 	value: Date | null;
 	onChange: (v: Date) => void;
 	dropdownPosition?: "above" | "below";
 	compact?: boolean;
+	/** Red border + aria-invalid on the focusable box, so focusFirstInvalid can land here. */
+	error?: boolean;
 }
 
 type Section = "hour" | "minute" | "period";
@@ -44,6 +47,7 @@ export default function TimePicker({
 	onChange,
 	dropdownPosition = "below",
 	compact = false,
+	error = false,
 }: TimePickerProps) {
 	const [open, setOpen] = useState(false);
 	const [focusedSection, setFocusedSection] = useState<Section | null>(null);
@@ -543,6 +547,7 @@ export default function TimePicker({
 						transition: "border-color 0.15s",
 					}}
 					tabIndex={0}
+					aria-invalid={error || undefined}
 					onClick={() => !open && openPopup()}
 					onMouseEnter={(e) => {
 						if (!focusedSection)
@@ -593,8 +598,9 @@ export default function TimePicker({
 			) : (
 				<div
 					ref={anchorRef}
-					className="border border-border bg-base rounded h-[34px] px-2.5 flex items-center gap-1.5 hover:border-border-strong focus-within:border-primary transition-colors cursor-default"
+					className={`border border-border bg-base rounded h-[34px] px-2.5 flex items-center gap-1.5 hover:border-border-strong focus-within:border-primary transition-colors cursor-default ${error ? FIELD_INVALID : ""}`}
 					tabIndex={0}
+					aria-invalid={error || undefined}
 				>
 					<Clock
 						size={14}

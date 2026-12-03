@@ -236,7 +236,7 @@ export default function ProvisionalDetail({
 								/>
 							</Field>
 							<div className="sm:col-span-2">
-								<Field label="Location (optional)" htmlFor="adopt-location">
+								<Field label="Location" htmlFor="adopt-location">
 									<input
 										id="adopt-location"
 										type="text"

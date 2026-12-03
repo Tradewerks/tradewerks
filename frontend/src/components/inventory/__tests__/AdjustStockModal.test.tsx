@@ -70,10 +70,25 @@ describe("AdjustStockModal — fractional on-hand", () => {
 		await setTarget("12.505");
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
-		expect(
-			screen.getByText("Quantity must be 0 or more, to two decimal places."),
-		).toBeInTheDocument();
+		const message = screen.getByText("0 or more, max 2 decimals");
+		const input = screen.getByLabelText("New on-hand quantity");
+		expect(input).toHaveAttribute("aria-invalid", "true");
+		expect(input).toHaveAttribute("aria-describedby", message.id);
 		expect(mockMutateAsync).not.toHaveBeenCalled();
+	});
+
+	it("shows the API's refusal beside the buttons, not axios' status text", async () => {
+		const err = Object.assign(new Error("Request failed with status code 422"), {
+			isAxiosError: true,
+			response: { data: { error: { code: "VALIDATION", message: "Stock would go negative" } } },
+		});
+		mockMutateAsync.mockRejectedValue(err);
+		render(<AdjustStockModal item={makeItem({ quantity: 10 })} isOpen onClose={vi.fn()} />);
+
+		await setTarget("5");
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent("Stock would go negative");
 	});
 
 	it("rejects a negative target", async () => {
@@ -82,9 +97,7 @@ describe("AdjustStockModal — fractional on-hand", () => {
 		await setTarget("-1");
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
-		expect(
-			screen.getByText("Quantity must be 0 or more, to two decimal places."),
-		).toBeInTheDocument();
+		expect(screen.getByText("0 or more, max 2 decimals")).toBeInTheDocument();
 		expect(mockMutateAsync).not.toHaveBeenCalled();
 	});
 

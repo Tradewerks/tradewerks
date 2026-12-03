@@ -9,6 +9,8 @@ import {
     type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { FIELD_INVALID } from "./FormField";
+import { INPUT, LABEL } from "./fieldStyles";
 
 export interface FilterableOption {
     id: string;
@@ -30,6 +32,8 @@ interface FilterableSelectProps {
     ariaLabel?: string;
     maxLength?: number;
     error?: boolean;
+    id?: string;
+    "aria-describedby"?: string;
     onFocus?: () => void;
     onBlur?: () => void;
     ref?: Ref<FilterableSelectHandle>;
@@ -42,9 +46,6 @@ export interface FilterableSelectHandle {
 
 const PANEL_MAX_HEIGHT = 224;
 const VIEWPORT_MARGIN = 8;
-const INPUT =
-    "border border-border-input px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors min-w-0 disabled:opacity-60";
-const LABEL = "block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
 
 /**
  * Free-text input with a portaled, filtered suggestion list — same interaction as
@@ -65,6 +66,8 @@ export default function FilterableSelect({
     ariaLabel,
     maxLength,
     error = false,
+    id,
+    "aria-describedby": ariaDescribedBy,
     onFocus,
     onBlur,
     ref,
@@ -155,7 +158,9 @@ export default function FilterableSelect({
                     onBlur?.();
                 }}
                 aria-invalid={error || undefined}
-                className={error ? INPUT.replace("border-border-input", "border-error") : INPUT}
+                aria-describedby={ariaDescribedBy}
+                id={id}
+                className={`${INPUT} ${error ? FIELD_INVALID : ""}`}
             />
             {open &&
                 panelStyle &&

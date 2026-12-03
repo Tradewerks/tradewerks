@@ -5,6 +5,9 @@ import { useToast } from "../ui/useToast";
 import type { InventoryItem } from "../../types/inventory";
 import { unitLabel } from "../../lib/units";
 import { isStorableStockQty, roundToStockQtyScale } from "./stockQtyPrecision";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { errorMessage } from "../../util/util";
 
 // Warehouse stock adjustment for untracked items only — dispatcher enters the
 // corrected on-hand count and the delta is derived for PATCH /:id/stock.
@@ -50,7 +53,7 @@ export default function AdjustStockModal({
 	const valid =
 		trimmed !== "" && Number.isFinite(parsed) && parsed >= 0 && isStorableStockQty(parsed);
 	const validationError =
-		trimmed !== "" && !valid ? "Quantity must be 0 or more, to two decimal places." : null;
+		trimmed !== "" && !valid ? "0 or more, max 2 decimals" : null;
 	// Rounded before use: `parsed - item.quantity` on two Decimal-derived
 	// numbers can drift into something like `2.9999999999998`, which the
 	// backend's own 2-dp bound would then reject.
@@ -65,7 +68,7 @@ export default function AdjustStockModal({
 			toast.success("Stock adjusted");
 			onClose();
 		} catch (e) {
-			const message = e instanceof Error ? e.message : "Failed to adjust stock";
+			const message = errorMessage(e, "Failed to adjust stock");
 			setError(message);
 			toast.error(message);
 		}
@@ -80,12 +83,16 @@ export default function AdjustStockModal({
 					{unitLabel(item.unit, item.quantity)}. Set the corrected count — a stock movement records the
 					difference.
 				</p>
-				<label
-					htmlFor="adjust-stock-target"
-					className="block mt-4 text-[10px] font-semibold text-text-muted uppercase tracking-wider"
-				>
-					New on-hand quantity
-				</label>
+				<div className="mt-4">
+					<FieldLabel
+						htmlFor="adjust-stock-target"
+						messageId="adjust-stock-target-msg"
+						error={validationError}
+						className="block text-[10px] font-semibold text-text-muted uppercase tracking-wider"
+					>
+						New on-hand quantity
+					</FieldLabel>
+				</div>
 				<input
 					id="adjust-stock-target"
 					type="number"
@@ -95,7 +102,9 @@ export default function AdjustStockModal({
 					value={target}
 					autoFocus
 					onChange={(e) => setTarget(e.target.value)}
-					className="mt-1 w-full h-[38px] px-3 rounded-md bg-base border border-border text-text-primary text-sm focus:border-primary focus:outline-none"
+					aria-invalid={!!validationError}
+					aria-describedby={describedBy("adjust-stock-target-msg", validationError)}
+					className={`mt-1 w-full h-[38px] px-3 rounded-md bg-base border border-border text-text-primary text-sm focus:border-primary focus:outline-none ${validationError ? FIELD_INVALID : ""}`}
 				/>
 				<div className="mt-2 text-xs text-text-muted h-4">
 					{valid && delta !== 0 && (
@@ -109,24 +118,24 @@ export default function AdjustStockModal({
 						</span>
 					)}
 				</div>
-				{(validationError ?? error) && (
-					<div className="mt-1 text-xs text-error-text">{validationError ?? error}</div>
-				)}
-				<div className="mt-5 flex justify-end gap-2">
-					<button type="button" onClick={onClose} className={CANCEL_BTN}>
-						Cancel
-					</button>
-					{/* Disabled, not a no-op click: with nothing valid to save there is
-					    nothing for a click to explain, and the message above already
-					    says why when the value is unusable. */}
-					<button
-						type="button"
-						onClick={handleConfirm}
-						disabled={!canSave}
-						className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-primary-hover hover:bg-primary-active text-on-primary rounded-md transition-colors disabled:opacity-50"
-					>
-						{adjust.isPending ? "Saving…" : "Save"}
-					</button>
+				<div className="mt-5 flex items-center justify-between gap-3">
+					<FormFooterError message={error} />
+					<div className="flex shrink-0 gap-2">
+						<button type="button" onClick={onClose} className={CANCEL_BTN}>
+							Cancel
+						</button>
+						{/* Disabled, not a no-op click: with nothing valid to save there is
+						    nothing for a click to explain, and the label row already says
+						    why when the value is unusable. */}
+						<button
+							type="button"
+							onClick={handleConfirm}
+							disabled={!canSave}
+							className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-primary-hover hover:bg-primary-active text-on-primary rounded-md transition-colors disabled:opacity-50"
+						>
+							{adjust.isPending ? "Saving…" : "Save"}
+						</button>
+					</div>
 				</div>
 			</div>
 		</Drawer>

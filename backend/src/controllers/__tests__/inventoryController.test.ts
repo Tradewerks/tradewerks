@@ -223,6 +223,8 @@ function setupTransaction() {
 		serial_unit: { count: vi.fn().mockResolvedValue(0) },
 		stock_batch: { count: vi.fn().mockResolvedValue(0) },
 		vehicle_stock_batch: { count: vi.fn().mockResolvedValue(0) },
+		supplier: { findFirst: vi.fn() },
+		supplier_item: { create: vi.fn() },
 	};
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	mockDb.$transaction.mockImplementation(async (fn: (tx: typeof mockTx) => unknown) =>
@@ -1672,6 +1674,36 @@ describe("inventoryController", () => {
 				]),
 			);
 			expect(result.item?.quantity).toBe(10);
+		});
+
+		it("saves a supplier named at create as the preferred vendor, even at quantity 0", async () => {
+			const tx = setupTransaction();
+			tx.inventory_item.create.mockResolvedValue(makeItem({ id: "item-1", quantity: 0 }));
+			tx.supplier.findFirst.mockResolvedValue({ id: "sup-1", name: "Ferguson" });
+
+			const result = await createInventoryItem({
+				name: "Widget",
+				supplier_id: "11111111-1111-4111-8111-111111111111",
+			});
+
+			expect(result.err).toBe("");
+			expect(tx.supplier_item.create).toHaveBeenCalledWith({
+				data: expect.objectContaining({
+					supplier_id: "sup-1",
+					inventory_item_id: "item-1",
+					is_preferred: true,
+				}),
+			});
+			expect(mockRecordMovements).not.toHaveBeenCalled();
+		});
+
+		it("links no supplier when none is named", async () => {
+			const tx = setupTransaction();
+			tx.inventory_item.create.mockResolvedValue(makeItem({ id: "item-1", quantity: 0 }));
+
+			await createInventoryItem({ name: "Widget" });
+
+			expect(tx.supplier_item.create).not.toHaveBeenCalled();
 		});
 
 		it("defaults quantity to 0 and does not call recordMovements when no qty", async () => {

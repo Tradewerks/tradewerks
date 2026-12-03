@@ -1,6 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Loader2, Save, X } from "lucide-react";
 import FullPopup from "../ui/FullPopup";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { LABEL } from "../ui/forms/fieldStyles";
+
 
 interface SaveReportModalProps {
 	isOpen: boolean;
@@ -20,10 +25,11 @@ export default function SaveReportModal({
 	const [name, setName] = useState("");
 	const [description, setDescription] = useState("");
 
-	const canSave = name.trim().length > 0 && !isSaving;
+	const fieldErrors = useMemo((): FieldErrors => (name.trim() ? {} : { name: "Required" }), [name]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors);
 
 	const handleSave = () => {
-		if (!canSave) return;
+		if (isSaving || !attempt()) return;
 		onSave(name.trim(), description.trim());
 	};
 
@@ -45,12 +51,14 @@ export default function SaveReportModal({
 
 			<div className="px-6 py-5 space-y-4">
 				<div>
-					<label
+					<FieldLabel
 						htmlFor="save-report-name"
-						className="block text-xs text-text-muted uppercase tracking-wide font-semibold mb-1.5"
+						messageId="save-report-name-msg"
+						error={errors.name}
+						className={LABEL}
 					>
 						Report name
-					</label>
+					</FieldLabel>
 					<input
 						id="save-report-name"
 						value={name}
@@ -60,16 +68,18 @@ export default function SaveReportModal({
 						}}
 						placeholder="e.g. Weekly Technician Hours"
 						autoFocus
-						className="w-full h-9 px-2.5 bg-base border border-border rounded-md text-sm text-text-primary placeholder:text-faint focus:border-primary focus:outline-none"
+						aria-invalid={!!errors.name}
+						aria-describedby={describedBy("save-report-name-msg", errors.name)}
+						className={`w-full h-9 px-2.5 bg-base border border-border rounded-md text-sm text-text-primary placeholder:text-faint focus:border-primary focus:outline-none ${errors.name ? FIELD_INVALID : ""}`}
 					/>
 				</div>
 
 				<div>
 					<label
 						htmlFor="save-report-description"
-						className="block text-xs text-text-muted uppercase tracking-wide font-semibold mb-1.5"
+						className={LABEL}
 					>
-						Description <span className="text-faint normal-case font-normal">(optional)</span>
+						Description
 					</label>
 					<textarea
 						id="save-report-description"
@@ -80,29 +90,26 @@ export default function SaveReportModal({
 						className="w-full px-2.5 py-1.5 bg-base border border-border rounded-md text-sm text-text-primary placeholder:text-faint focus:border-primary focus:outline-none resize-none"
 					/>
 				</div>
-
-				{error && (
-					<p role="alert" className="text-sm text-error-text">
-						{error}
-					</p>
-				)}
 			</div>
 
-			<div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-border-subtle">
-				<button
-					onClick={onClose}
-					className="px-4 h-9 text-sm rounded-md border border-border text-text-tertiary hover:bg-surface hover:text-text-primary transition-colors"
-				>
-					Cancel
-				</button>
-				<button
-					onClick={handleSave}
-					disabled={!canSave}
-					className="flex items-center gap-1.5 px-4 h-9 text-sm rounded-md bg-primary hover:bg-primary-hover text-on-primary font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-				>
-					{isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-					Save Report
-				</button>
+			<div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-border-subtle">
+				<FormFooterError message={error} />
+				<div className="flex shrink-0 items-center gap-3">
+					<button
+						onClick={onClose}
+						className="px-4 h-9 text-sm rounded-md border border-border text-text-tertiary hover:bg-surface hover:text-text-primary transition-colors"
+					>
+						Cancel
+					</button>
+					<button
+						onClick={handleSave}
+						disabled={isSaving}
+						className="flex items-center gap-1.5 px-4 h-9 text-sm rounded-md bg-primary hover:bg-primary-hover text-on-primary font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+					>
+						{isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+						Save Report
+					</button>
+				</div>
 			</div>
 		</div>
 	);

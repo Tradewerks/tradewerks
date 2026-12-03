@@ -13,6 +13,8 @@ import {
 	valueHistoryQuerySchema,
 	priceHistoryQuerySchema,
 	movementsQuerySchema,
+	duplicateCheckQuerySchema,
+	fieldValuesQuerySchema,
 } from "../lib/validate/inventory.js";
 import {
 	receiveInventorySchema,
@@ -149,7 +151,8 @@ authed(
 	"manage_inventory",
 	{
 		summary: "Create an inventory item",
-		description: "Requires the `manage_inventory` permission.",
+		description:
+			"Requires the `manage_inventory` permission. `supplier_id` or `supplier_name` becomes the item's preferred supplier at any quantity; when `quantity` is above 0 it's also recorded on the opening receipt.",
 		request: {
 			body: {
 				content: {
@@ -316,6 +319,60 @@ authed(
 				"`code` missing or empty (`VALIDATION_ERROR`)",
 			),
 			404: json(errorEnvelope, "Nothing matches the code (`NOT_FOUND`)"),
+		},
+	},
+	inventoryOff,
+);
+
+const duplicateMatch = z.object({
+	id: z.uuid(),
+	name: z.string(),
+	sku: z.string().nullable(),
+	is_active: z.boolean(),
+	provisional: z.boolean(),
+});
+
+authed(
+	"get",
+	"/inventory/duplicate-check",
+	"Inventory",
+	"manage_inventory",
+	{
+		summary: "Find items a new or edited item may duplicate",
+		description:
+			"Requires `manage_inventory`. Warning only — nothing is blocked. `exact_name` folds case and spacing; `similar_name` uses the same token matcher as the reconcile queue. `sku` matches case-insensitively; `barcode` matches barcode (UPC-A/EAN-13 forms alike) or an alternate ID. Archived and provisional items are included. Blank fields are skipped; `exclude_id` drops the item being edited.",
+		request: { query: duplicateCheckQuerySchema },
+		responses: {
+			200: json(
+				envelope(
+					z.object({
+						exact_name: z.array(duplicateMatch),
+						similar_name: z.array(duplicateMatch),
+						sku: duplicateMatch.nullable(),
+						barcode: duplicateMatch.nullable(),
+					}),
+				),
+				"Possible duplicates",
+			),
+			400: json(errorEnvelope, "Invalid query parameter (`VALIDATION_ERROR`)"),
+		},
+	},
+	inventoryOff,
+);
+
+authed(
+	"get",
+	"/inventory/field-values",
+	"Inventory",
+	"view_inventory or manage_inventory",
+	{
+		summary: "List category or location values in use",
+		description:
+			"Requires `view_inventory` or `manage_inventory`. Distinct, trimmed, non-empty values of `category` or `location` across active, non-provisional items, sorted. Feeds the item form's suggestions; both fields stay free text.",
+		request: { query: fieldValuesQuerySchema },
+		responses: {
+			200: json(envelope(z.array(z.string())), "Values in use"),
+			400: json(errorEnvelope, "Invalid query parameter (`VALIDATION_ERROR`)"),
 		},
 	},
 	inventoryOff,

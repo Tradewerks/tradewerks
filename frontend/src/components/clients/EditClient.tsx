@@ -1,5 +1,5 @@
-﻿import { useState } from "react";
-import type { Client, UpdateClientInput } from "../../types/clients";
+﻿import { useId, useMemo, useRef, useState } from "react";
+import { UpdateClientSchema, type Client, type UpdateClientInput } from "../../types/clients";
 import { useUpdateClientMutation } from "../../hooks/useClients";
 import AddressForm from "../ui/AddressForm";
 import type { GeocodeResult } from "../../types/location";
@@ -10,6 +10,10 @@ import { addressTaxChoiceDetails } from "../tax/addressTaxChoice";
 import { FormWizardContainer } from "../ui/forms/FormWizardContainer";
 import { useToast } from "../ui/useToast";
 import ToggleSwitch from "../ui/ToggleSwitch";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { LABEL } from "../ui/forms/fieldStyles";
+import { NO_FIELD_ERRORS, useRevealedErrors, zodFieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 
 interface EditClientModalProps {
 	isOpen: boolean;
@@ -31,17 +35,28 @@ export default function EditClientModal({ isOpen, onClose, client }: EditClientM
 	const activeGroups = taxGroups.filter((g) => g.is_active);
 	const defaultGroup = activeGroups.find((g) => g.is_default) ?? null;
 	const toast = useToast();
+	const fid = useId();
+	const bodyRef = useRef<HTMLDivElement>(null);
+
+	const fieldErrors = useMemo(() => {
+		const parsed = UpdateClientSchema.safeParse(formData);
+		return parsed.success ? NO_FIELD_ERRORS : zodFieldErrors(parsed.error);
+	}, [formData]);
+	const getRoot = useMemo(() => () => bodyRef.current, []);
+	const { shown: errors, attempt, reset } = useRevealedErrors(fieldErrors, getRoot);
 
 	// The modal stays mounted while hidden, so an unanswered refusal must not outlive it.
 	const close = () => {
 		setTaxRefusal(null);
 		setTaxChoice(null);
+		reset();
 		onClose();
 	};
 
 	const updateClient = useUpdateClientMutation();
 
 	const handleSubmit = async () => {
+		if (!attempt()) return;
 		try {
 			await updateClient.mutateAsync({
 				id: client.id,
@@ -57,7 +72,7 @@ export default function EditClientModal({ isOpen, onClose, client }: EditClientM
 				return;
 			}
 			console.error("Failed to update client:", error);
-			toast.error(error instanceof Error ? error.message : "Failed to update Client");
+			toast.error(errorMessage(error, "Failed to update client"));
 		}
 	};
 
@@ -92,27 +107,37 @@ export default function EditClientModal({ isOpen, onClose, client }: EditClientM
 			isOpen={isOpen}
 			onClose={close}
 			onSubmit={handleSubmit}
-			canSubmit={!!formData.name?.trim() && (!taxRefusal || !!taxChoice)}
+			canSubmit={!taxRefusal || !!taxChoice}
 			submitLabel="Save Changes"
 			isEditMode
 		>
-			<div className="space-y-4">
+			<div ref={bodyRef} className="space-y-2 lg:space-y-3 xl:space-y-4">
 				<div>
-					<label className="block mb-1">Client Name</label>
+					<FieldLabel
+						htmlFor={`${fid}-name`}
+						messageId={`${fid}-name-msg`}
+						error={errors.name}
+						className="block mb-1"
+					>
+						Client Name
+					</FieldLabel>
 					<input
+						id={`${fid}-name`}
 						type="text"
 						name="name"
 						value={formData.name}
 						onChange={handleChange}
-						className="w-full px-3 py-2 bg-surface border border-border rounded-md text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+						className={`w-full px-3 py-2 bg-surface border border-border rounded-md text-text-primary focus:outline-none focus:ring-2 focus:ring-primary ${errors.name ? FIELD_INVALID : ""}`}
 						required
 						maxLength={128}
+						aria-invalid={!!errors.name}
+						aria-describedby={describedBy(`${fid}-name-msg`, errors.name)}
 					/>
 				</div>
 
 				<div>
-					<label className="block mb-1">Address</label>
-					<AddressForm handleChange={handleChangeAddress} />
+					<FieldLabel htmlFor={`${fid}-address`} messageId={`${fid}-address-msg`} className={LABEL}>Address</FieldLabel>
+					<AddressForm id={`${fid}-address`} handleChange={handleChangeAddress} />
 					<p className="text-text-muted text-sm">Current: {client.address}</p>
 				</div>
 

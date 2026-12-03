@@ -258,7 +258,7 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		await openRow(/Field Compressor/);
 		await chooseVerdict(/^New part/);
 
-		await userEvent.type(screen.getByLabelText("Location (optional)"), "  A42 - 325  ");
+		await userEvent.type(screen.getByLabelText("Location"), "  A42 - 325  ");
 		await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
 
 		expect(mockAdopt).toHaveBeenCalledWith({
@@ -447,7 +447,7 @@ describe("InventoryReconcilePage — provisional verbs", () => {
 		expect(screen.getByLabelText("Unit of measure")).toBeInTheDocument();
 		expect(screen.getByLabelText("Reorder point")).toBeInTheDocument();
 		expect(screen.getByLabelText("Warehouse qty now")).toBeInTheDocument();
-		expect(screen.getByLabelText("Location (optional)")).toBeInTheDocument();
+		expect(screen.getByLabelText("Location")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "More details" })).not.toBeInTheDocument();
 	});
 

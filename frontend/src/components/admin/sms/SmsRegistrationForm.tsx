@@ -1,8 +1,10 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Loader2, X } from "lucide-react";
 import Dropdown from "../../ui/Dropdown";
 import FullPopup from "../../ui/FullPopup";
 import { FormErrorBanner } from "../../ui/forms/FormErrorBanner";
+import { FormField, FIELD_INVALID, type FieldControlProps } from "../../ui/forms/FormField";
+import { focusFirstInvalid } from "../../ui/forms/formErrors";
 import { INPUT } from "../../followups/shared";
 import { US_STATES } from "../../../lib/usStates";
 import { errorMessage } from "../../../util/util";
@@ -89,6 +91,11 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 	);
 }
 
+/**
+ * Shared FormField plus a static hint under the control. These hints run long, so they
+ * stay below (always rendered, never displaced) rather than in the label-row slot,
+ * which here carries only the error.
+ */
 function Field({
 	label,
 	error,
@@ -100,35 +107,33 @@ function Field({
 	error?: string;
 	hint?: string;
 	wide?: boolean;
-	children: (p: { id: string; describedBy?: string; invalid: boolean }) => ReactNode;
+	children: (p: FieldControlProps) => ReactNode;
 }) {
-	const id = useId();
-	const msgId = `${id}-msg`;
+	const hintId = useId();
 	return (
-		<div className={wide ? "sm:col-span-2" : undefined}>
-			<label
-				htmlFor={id}
-				className="mb-1 block text-xs font-medium text-text-secondary"
-			>
-				{label}
-			</label>
-			{children({
-				id,
-				describedBy: error || hint ? msgId : undefined,
-				invalid: !!error,
-			})}
-			{error ? (
-				<p id={msgId} className="mt-1 text-xs text-error-text">
-					{error}
-				</p>
-			) : (
-				hint && (
-					<p id={msgId} className="mt-1 text-xs text-text-muted">
-						{hint}
-					</p>
-				)
+		<FormField
+			label={label}
+			error={error}
+			labelClassName="mb-1 block text-xs font-medium text-text-secondary"
+			className={wide ? "min-w-0 sm:col-span-2" : "min-w-0"}
+		>
+			{(p) => (
+				<>
+					{children({
+						...p,
+						describedBy:
+							[p.describedBy, hint ? hintId : undefined]
+								.filter(Boolean)
+								.join(" ") || undefined,
+					})}
+					{hint && (
+						<p id={hintId} className="mt-1 text-xs text-text-muted">
+							{hint}
+						</p>
+					)}
+				</>
 			)}
-		</div>
+		</FormField>
 	);
 }
 
@@ -141,6 +146,7 @@ export default function SmsRegistrationForm({
 }) {
 	const [values, setValues] = useState(() => initialValues(draft));
 	const [attempted, setAttempted] = useState(false);
+	const formRef = useRef<HTMLFormElement>(null);
 	const save = useSaveSmsRegistration();
 	const submit = useSubmitSmsRegistration();
 	const busy = save.isPending || submit.isPending;
@@ -174,7 +180,7 @@ export default function SmsRegistrationForm({
 					onChange={(e) => set(key, e.target.value)}
 					aria-invalid={invalid}
 					aria-describedby={describedBy}
-					className={`${INPUT} ${invalid ? "!border-error" : ""}`}
+					className={`${INPUT} ${invalid ? FIELD_INVALID : ""}`}
 				/>
 			)}
 		</Field>
@@ -193,7 +199,7 @@ export default function SmsRegistrationForm({
 					onChange={(e) => setAddr(key, e.target.value)}
 					aria-invalid={invalid}
 					aria-describedby={describedBy}
-					className={`${INPUT} ${invalid ? "!border-error" : ""}`}
+					className={`${INPUT} ${invalid ? FIELD_INVALID : ""}`}
 				/>
 			)}
 		</Field>
@@ -215,7 +221,10 @@ export default function SmsRegistrationForm({
 
 	const onSubmit = async () => {
 		setAttempted(true);
-		if (Object.keys(fieldErrors(values)).length) return;
+		if (Object.keys(fieldErrors(values)).length) {
+			focusFirstInvalid(formRef.current);
+			return;
+		}
 		try {
 			await submit.mutateAsync(toPayload(values));
 			onClose();
@@ -254,6 +263,7 @@ export default function SmsRegistrationForm({
 					</div>
 
 					<form
+						ref={formRef}
 						noValidate
 						className="min-h-0 flex-1 overflow-y-auto"
 						onSubmit={(e) => {
@@ -362,7 +372,7 @@ export default function SmsRegistrationForm({
 							{addr("street", "Street", true)}
 							{addr(
 								"street_secondary",
-								"Suite or unit (optional)"
+								"Suite or unit"
 							)}
 							{addr("city", "City")}
 							<Field

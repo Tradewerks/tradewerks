@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, Code2, Info, Loader2, Monitor, RotateCcw, Smartphone, X } from "lucide-react";
 import FullPopup from "../ui/FullPopup";
 import { renderTemplate, extractVariables } from "../../lib/renderTemplate";
@@ -6,6 +6,10 @@ import { smsSegments } from "../../lib/smsSegments";
 import { EmailTemplateCategoryLabels, type EmailTemplateCategory } from "../../types/followups";
 import type { EmailTemplate, TemplatePreviewContext } from "../../types/emailTemplates";
 import { LABEL, INPUT, TEXTAREA } from "./shared";
+import { FieldError, FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
 
 // Friendly labels + grouping for the known template variables. Unknown tokens
 // (anything the org adds to the HTML) still get a field, labelled by their raw name.
@@ -202,6 +206,14 @@ export default function TemplateEditorModal({
 	const [showAdvanced, setShowAdvanced] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [resetting, setResetting] = useState(false);
+	const fid = useId();
+	const fieldErrors = useMemo(() => {
+		const out: FieldErrors = {};
+		if (!subject.trim()) out.subject = "Required";
+		if (!html.trim()) out.html = "HTML is required";
+		return out;
+	}, [subject, html]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors);
 	const htmlRef = useRef<HTMLTextAreaElement>(null);
 	const previewRef = useRef<HTMLIFrameElement>(null);
 	const [previewHeight, setPreviewHeight] = useState(560);
@@ -284,8 +296,9 @@ export default function TemplateEditorModal({
 
 	const handleSave = async () => {
 		setError(null);
-		if (!subject.trim()) return setError("Subject is required.");
-		if (!html.trim()) return setError("Template HTML is required.");
+		// The HTML editor is collapsed by default; open it so its error and control show.
+		if (fieldErrors.html) setShowAdvanced(true);
+		if (!attempt()) return;
 		try {
 			await onSave({
 				name: name.trim() || template.name,
@@ -295,7 +308,7 @@ export default function TemplateEditorModal({
 				...(withSms ? { sms_body: sms } : {}),
 			});
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to save template.");
+			setError(errorMessage(e, "Failed to save template."));
 		}
 	};
 
@@ -311,7 +324,7 @@ export default function TemplateEditorModal({
 		try {
 			await onReset();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to reset template.");
+			setError(errorMessage(e, "Failed to reset template."));
 			setResetting(false);
 		}
 	};
@@ -405,12 +418,22 @@ export default function TemplateEditorModal({
 					</div>
 
 					<div>
-						<label className={LABEL}>Subject line</label>
+						<FieldLabel
+							htmlFor={`${fid}-subject`}
+							messageId={`${fid}-subject-msg`}
+							error={errors.subject}
+							className={LABEL}
+						>
+							Subject line
+						</FieldLabel>
 						<input
+							id={`${fid}-subject`}
 							type="text"
 							value={subject}
 							onChange={(e) => setSubject(e.target.value)}
-							className={INPUT}
+							aria-invalid={!!errors.subject}
+							aria-describedby={describedBy(`${fid}-subject-msg`, errors.subject)}
+							className={`${INPUT} ${errors.subject ? FIELD_INVALID : ""}`}
 							disabled={readOnly || isPending}
 							placeholder="e.g. Following up, {{client_name}}"
 						/>
@@ -533,10 +556,13 @@ export default function TemplateEditorModal({
 								/>
 								Advanced — edit HTML
 							</span>
-							<ChevronDown
-								size={15}
-								className={`text-text-muted transition-transform ${showAdvanced ? "rotate-180" : ""}`}
-							/>
+							<span className="flex min-w-0 items-center gap-3">
+								<FieldError id={`${fid}-html-msg`}>{errors.html}</FieldError>
+								<ChevronDown
+									size={15}
+									className={`shrink-0 text-text-muted transition-transform ${showAdvanced ? "rotate-180" : ""}`}
+								/>
+							</span>
 						</button>
 						{showAdvanced && (
 							<div className="space-y-2 border-t border-border-subtle p-3">
@@ -576,7 +602,9 @@ export default function TemplateEditorModal({
 												.value
 										)
 									}
-									className={`${TEXTAREA} min-h-[280px] resize-y font-mono text-xs leading-relaxed`}
+									aria-invalid={!!errors.html}
+								aria-describedby={describedBy(`${fid}-html-msg`, errors.html)}
+								className={`${TEXTAREA} min-h-[280px] resize-y font-mono text-xs leading-relaxed ${errors.html ? FIELD_INVALID : ""}`}
 									spellCheck={false}
 									disabled={
 										readOnly ||
@@ -748,11 +776,7 @@ export default function TemplateEditorModal({
 							Reset to default
 						</button>
 					)}
-					{error && (
-						<p className="truncate text-xs text-error-text">
-							{error}
-						</p>
-					)}
+					<FormFooterError message={error} />
 				</div>
 				<div className="flex flex-shrink-0 items-center gap-2">
 					<button

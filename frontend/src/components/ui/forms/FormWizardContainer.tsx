@@ -2,6 +2,7 @@
 import { useTranslation } from "react-i18next";
 import FullPopup from "../FullPopup";
 import StepWizard from "./StepWizard";
+import { FormFooterError } from "./FormFooterError";
 import type { FormStep } from "../../../types/common";
 
 type SourceMode = "existing" | "draft";
@@ -21,7 +22,6 @@ interface FormWizardContainerProps<T extends number> {
 	onSubmit?: () => void;
 	/** False keeps Save disabled while the form still needs an answer. */
 	canSubmit?: boolean;
-	canGoNext?: boolean;
 	submitLabel?: string;
 	children: React.ReactNode;
 	isEditMode?: boolean;
@@ -39,6 +39,8 @@ interface FormWizardContainerProps<T extends number> {
 	onSaveDraft?: () => void;
 	canSaveDraft?: boolean;
 	isSavingDraft?: boolean;
+	/** Save/server error shown in the footer beside the actions (zero-shift). */
+	footerError?: string | null;
 }
 
 export function FormWizardContainer<T extends number>({
@@ -55,7 +57,6 @@ export function FormWizardContainer<T extends number>({
 	onBack,
 	onSubmit,
 	canSubmit = true,
-	canGoNext,
 	submitLabel,
 	children,
 	onStartFromExisting,
@@ -72,6 +73,7 @@ export function FormWizardContainer<T extends number>({
 	onSaveDraft,
 	canSaveDraft = false,
 	isSavingDraft = false,
+	footerError,
 }: FormWizardContainerProps<T>) {
 	const { t } = useTranslation();
 	const startFromExistingLabel = startFromExistingLabelProp ?? t("wizard.startFromExisting");
@@ -226,19 +228,20 @@ export function FormWizardContainer<T extends number>({
 							type="button"
 							onClick={onStartFromExisting}
 							disabled={isLoading}
-							title={
-								showBack
-									? startFromExistingLabel
-									: undefined
-							}
+							// Phones: icon only, or the footer's no-shrink buttons overlap.
+							title={startFromExistingLabel}
+							aria-label={startFromExistingLabel}
 							className={btnGhost}
 						>
 							<History size={14} />
-							{showBack
-								? t(draftsOnly ? "wizard.draft" : "wizard.existingDraft")
-								: startFromExistingLabel}
+							<span className="hidden sm:inline">
+								{showBack
+									? t(draftsOnly ? "wizard.draft" : "wizard.existingDraft")
+									: startFromExistingLabel}
+							</span>
 						</button>
 					) : null}
+					{footerError !== undefined && <FormFooterError message={footerError} />}
 				</div>
 
 				<div className="flex items-center gap-2 flex-shrink-0">
@@ -261,20 +264,22 @@ export function FormWizardContainer<T extends number>({
 									type="button"
 									onClick={onSaveDraft}
 									title={t("wizard.saveDraftTitle")}
+									aria-label={t("wizard.saveDraft")}
 									className={btnAmber}
 								>
 									<Save size={13} />
-									{t("wizard.saveDraft")}
+									<span className="hidden sm:inline">{t("wizard.saveDraft")}</span>
 								</button>
 							) : (
 								<button
 									type="button"
 									disabled
 									title={t("wizard.saveDraftEmpty")}
+									aria-label={t("wizard.saveDraft")}
 									className={btnMuted}
 								>
 									<Save size={13} />
-									{t("wizard.saveDraft")}
+									<span className="hidden sm:inline">{t("wizard.saveDraft")}</span>
 								</button>
 							)}
 							<div className="w-px h-5 bg-surface-raised flex-shrink-0" />
@@ -294,8 +299,10 @@ export function FormWizardContainer<T extends number>({
 						(!isLastStep && onNext ? (
 							<button
 								type="button"
+								// Never disabled for validity: onNext reveals what's
+								// missing (see useStepValidation).
 								onClick={onNext}
-								disabled={!canGoNext || isLoading}
+								disabled={isLoading}
 								className={btnPrimary}
 							>
 								{t("wizard.next")}

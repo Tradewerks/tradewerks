@@ -13,6 +13,7 @@ import Dropdown from "../ui/Dropdown";
 import { NO_SALES_TAX_STATES, US_STATES, stateName } from "../../lib/usStates";
 import { useToast } from "../ui/useToast";
 import { errorMessage } from "../../util/util";
+import { FieldError } from "../ui/forms/FormField";
 
 type Mode = "auto" | "manual";
 
@@ -117,6 +118,11 @@ export default function TaxModeCard({ children }: TaxModeCardProps) {
 			? errorMessage(update.error, "Couldn't change the tax mode.")
 			: null;
 
+	const statesError =
+		statesSubmitted && update.error && pendingMode === null
+			? errorMessage(update.error, "Couldn't save the registered states.")
+			: null;
+
 	// The switch clears default groups on drafts, so the count must be seen before confirming.
 	const previewBlocked = pendingMode === "auto" && (preview.isError || !preview.data);
 
@@ -198,9 +204,12 @@ export default function TaxModeCard({ children }: TaxModeCardProps) {
 
 					{isAuto && (
 						<div>
-							<h3 className="text-xs font-medium text-text-tertiary">
-								States where you collect sales tax
-							</h3>
+							<div className="flex min-w-0 items-start justify-between gap-3">
+								<h3 className="shrink-0 text-xs font-medium text-text-tertiary">
+									States where you collect sales tax
+								</h3>
+								<FieldError id="tax-states-msg">{statesError}</FieldError>
+							</div>
 							<p className="mt-0.5 text-xs text-text-muted">
 								Add each state where you hold a sales tax permit. Your business address
 								state is added for you.
@@ -208,6 +217,8 @@ export default function TaxModeCard({ children }: TaxModeCardProps) {
 							<div className="mt-2 w-64 max-w-full">
 								<Dropdown
 									aria-label="Add a state"
+									aria-describedby={statesError ? "tax-states-msg" : undefined}
+									error={!!statesError}
 									value=""
 									refToApply={pickerRef}
 									// Stays enabled while pending: Remove focuses it, and a disabled
@@ -228,11 +239,6 @@ export default function TaxModeCard({ children }: TaxModeCardProps) {
 									]}
 								/>
 							</div>
-							{statesSubmitted && update.error && pendingMode === null && (
-								<p className="mt-1.5 text-xs text-error-text">
-									{errorMessage(update.error, "Couldn't save the registered states.")}
-								</p>
-							)}
 							{settings.tax_registered_states.length === 0 ? (
 								<p className="mt-2 text-xs text-text-muted">No states added yet.</p>
 							) : (

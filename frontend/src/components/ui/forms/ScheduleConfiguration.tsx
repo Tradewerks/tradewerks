@@ -1,4 +1,8 @@
+import { useId } from "react";
 import type { ZodError } from "zod";
+import { FieldLabel, FIELD_INVALID, describedBy } from "./FormField";
+import { zodFieldErrors, type FieldErrors } from "./formErrors";
+import { LABEL } from "./fieldStyles";
 import {
 	RecurringFrequencyValues,
 	WeekdayValues,
@@ -9,6 +13,7 @@ import DatePicker from "../../ui/DatePicker";
 import { UndoButton } from "./UndoButton";
 import Dropdown from "../../ui/Dropdown";
 import { RotateCcw } from "lucide-react";
+import { INPUT } from "./fieldStyles";
 
 interface ScheduleConfigurationProps {
 	startDate: Date;
@@ -33,6 +38,8 @@ interface ScheduleConfigurationProps {
 
 	isLoading?: boolean;
 	errors?: ZodError | null;
+	/** Live step-validation errors (rule.* / field keys); win over `errors`. */
+	stepErrors?: FieldErrors;
 	mode?: "create" | "edit";
 
 	/** IANA zone the plan runs in; display only, the server owns it. */
@@ -65,11 +72,26 @@ const MONTH_NAMES = [
 
 const ShortMonthNote = ({ day }: { day: number | "" }) =>
 	day !== "" && day >= 29 ? (
-		<p className="mt-0.5 text-[10px] text-text-muted">Short months use their last day.</p>
+		<p className="mt-0.5 text-[10px] text-text-muted">
+			Short months use their last day.
+		</p>
 	) : null;
 
-const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm lg:text-base focus:border-primary focus:outline-none transition-colors min-w-0";
+
+// Rule paths shown on their own controls here or in TimeConstraints.
+const RULE_FIELDS = new Set([
+	"rule.frequency",
+	"rule.interval",
+	"rule.by_weekday",
+	"rule.by_month_day",
+	"rule.by_month",
+	"rule.arrival_constraint",
+	"rule.finish_constraint",
+	"rule.arrival_time",
+	"rule.arrival_window_start",
+	"rule.arrival_window_end",
+	"rule.finish_time",
+]);
 
 export const ScheduleConfiguration = ({
 	startDate,
@@ -92,6 +114,7 @@ export const ScheduleConfiguration = ({
 	onMonthChange,
 	isLoading = false,
 	errors = null,
+	stepErrors,
 	mode = "create",
 	timezone,
 	technicians,
@@ -102,24 +125,23 @@ export const ScheduleConfiguration = ({
 	isDirty,
 	onUndo,
 }: ScheduleConfigurationProps) => {
-	const getFieldErrors = (path: string) => {
-		if (!errors) return [];
-		return errors.issues.filter((err) => err.path[0] === path);
-	};
-
-	const ErrorDisplay = ({ path }: { path: string }) => {
-		const fieldErrors = getFieldErrors(path);
-		if (fieldErrors.length === 0) return null;
-		return (
-			<div className="mt-0.5">
-				{fieldErrors.map((err, idx) => (
-					<p key={idx} className="text-error-text text-xs leading-tight">
-						{err.message}
-					</p>
-				))}
-			</div>
-		);
-	};
+	const fe = { ...zodFieldErrors(errors), ...stepErrors };
+	const fid = useId();
+	const ruleOther =
+		Object.keys(fe).find((k) => k.startsWith("rule.") && !RULE_FIELDS.has(k)) ??
+		(fe.rule && !Object.keys(fe).some((k) => k.startsWith("rule.")) ? "rule" : undefined);
+	const ctl = (key: string) => ({
+		id: `${fid}-${key}`,
+		"aria-invalid": !!fe[key],
+		"aria-describedby": describedBy(`${fid}-${key}-msg`, fe[key]),
+	});
+	const lbl = (key: string) => ({
+		htmlFor: `${fid}-${key}`,
+		messageId: `${fid}-${key}-msg`,
+		error: fe[key],
+		className: LABEL,
+	});
+	const inv = (key: string) => (fe[key] ? FIELD_INVALID : "");
 
 	const getIntervalLabel = () => {
 		const labels = {
@@ -150,45 +172,57 @@ export const ScheduleConfiguration = ({
 				<div className="grid grid-cols-2 gap-2 lg:gap-3 mb-2 lg:mb-3 min-w-0">
 					{/* Start Date */}
 					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-							Start Date *
-						</label>
-						<DatePicker
-							portal
-							mode={mode}
-							originalValue={originalStartDate}
-							value={startDate}
-							onChange={onStartDateChange}
-							align="left"
-							position="below"
-						/>
-						<ErrorDisplay path="starts_at" />
+						<FieldLabel {...lbl("starts_at")}>
+							Start Date
+						</FieldLabel>
+						<div>
+							<DatePicker
+								id={ctl("starts_at").id}
+								error={!!fe["starts_at"]}
+								aria-describedby={ctl("starts_at")["aria-describedby"]}
+								portal
+								mode={mode}
+								originalValue={originalStartDate}
+								value={startDate}
+								onChange={onStartDateChange}
+								align="left"
+								position="below"
+							/>
+						</div>
 					</div>
 
 					{/* End Date */}
 					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-							End Date (Optional)
-						</label>
-						<DatePicker
-							portal
-							mode={mode}
-							originalValue={originalEndDate}
-							value={endDate}
-							onChange={onEndDateChange}
-							align="right"
-							position="below"
-						/>
-						<ErrorDisplay path="ends_at" />
+						<FieldLabel {...lbl("ends_at")}>
+							End Date
+						</FieldLabel>
+						<div>
+							<DatePicker
+								id={ctl("ends_at").id}
+								error={!!fe["ends_at"]}
+								aria-describedby={ctl("ends_at")["aria-describedby"]}
+								portal
+								mode={mode}
+								originalValue={originalEndDate}
+								value={endDate}
+								onChange={onEndDateChange}
+								align="right"
+								position="below"
+							/>
+						</div>
 					</div>
 
 					{/* Generation Window */}
 					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-							Generation Window (days) *
-						</label>
+						<FieldLabel
+							{...lbl("generation_window_days")}
+							required
+						>
+							Generation Window (days)
+						</FieldLabel>
 						<div className="relative min-w-0">
 							<input
+								{...ctl("generation_window_days")}
 								type="number"
 								min="1"
 								value={generationWindow}
@@ -201,7 +235,7 @@ export const ScheduleConfiguration = ({
 									)
 								}
 								disabled={isLoading}
-								className={`${INPUT} pr-8`}
+								className={`${INPUT} pr-8 ${inv("generation_window_days")}`}
 								placeholder="30"
 							/>
 							{showUndo("generationWindow") && (
@@ -216,16 +250,16 @@ export const ScheduleConfiguration = ({
 								/>
 							)}
 						</div>
-						<ErrorDisplay path="generation_window_days" />
 					</div>
 
 					{/* Min Advance */}
 					<div className="min-w-0">
-						<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-							Min. Advance (days) *
-						</label>
+						<FieldLabel {...lbl("min_advance_days")} required>
+							Min. Advance (days)
+						</FieldLabel>
 						<div className="relative min-w-0">
 							<input
+								{...ctl("min_advance_days")}
 								type="number"
 								min="0"
 								value={minAdvance}
@@ -238,7 +272,7 @@ export const ScheduleConfiguration = ({
 									)
 								}
 								disabled={isLoading}
-								className={`${INPUT} pr-8`}
+								className={`${INPUT} pr-8 ${inv("min_advance_days")}`}
 								placeholder="1"
 							/>
 							{showUndo("minAdvance") && (
@@ -253,7 +287,6 @@ export const ScheduleConfiguration = ({
 								/>
 							)}
 						</div>
-						<ErrorDisplay path="min_advance_days" />
 					</div>
 				</div>
 
@@ -261,7 +294,7 @@ export const ScheduleConfiguration = ({
 					<div className="mb-2 lg:mb-3 min-w-0">
 						<label
 							htmlFor="plan-default-technician"
-							className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider"
+							className={LABEL}
 						>
 							Default Technician
 						</label>
@@ -269,12 +302,25 @@ export const ScheduleConfiguration = ({
 							id="plan-default-technician"
 							entries={
 								<>
-									<option value="">Unassigned</option>
-									{(technicians ?? []).map((t) => (
-										<option key={t.id} value={t.id}>
-											{t.name}
-										</option>
-									))}
+									<option value="">
+										Unassigned
+									</option>
+									{(technicians ?? []).map(
+										(t) => (
+											<option
+												key={
+													t.id
+												}
+												value={
+													t.id
+												}
+											>
+												{
+													t.name
+												}
+											</option>
+										)
+									)}
 								</>
 							}
 							value={defaultTechnicianId}
@@ -282,26 +328,41 @@ export const ScheduleConfiguration = ({
 							disabled={isLoading}
 						/>
 						<p className="mt-0.5 text-[10px] text-text-muted">
-							Assigned to each new visit this plan generates.
+							Assigned to each new visit this plan
+							generates.
 						</p>
 					</div>
 				)}
 
 				{/* Recurrence Pattern */}
 				<div className="border-t border-border pt-2 lg:pt-3">
-					<h4 className="text-[10px] lg:text-xs font-medium mb-2 text-text-tertiary uppercase tracking-wider">
-						Recurrence Pattern *
-					</h4>
-					<ErrorDisplay path="rule" />
+					<FieldLabel
+						error={ruleOther ? fe[ruleOther] : undefined}
+						className={LABEL}
+					>
+						Recurrence Pattern
+					</FieldLabel>
 
 					<div className="grid grid-cols-2 gap-2 lg:gap-3 mb-2 lg:mb-3 min-w-0">
 						{/* Frequency */}
 						<div className="min-w-0">
-							<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-								Frequency *
-							</label>
+							<FieldLabel
+								{...lbl("rule.frequency")}
+							>
+								Frequency
+							</FieldLabel>
 							<div className="relative min-w-0">
 								<Dropdown
+									id={`${fid}-rule.frequency`}
+									aria-describedby={describedBy(
+										`${fid}-rule.frequency-msg`,
+										fe["rule.frequency"]
+									)}
+									error={
+										!!fe[
+											"rule.frequency"
+										]
+									}
 									entries={RecurringFrequencyValues.map(
 										(freq) => (
 											<option
@@ -348,11 +409,15 @@ export const ScheduleConfiguration = ({
 
 						{/* Interval */}
 						<div className="min-w-0">
-							<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-								Repeat Every *
-							</label>
+							<FieldLabel
+								{...lbl("rule.interval")}
+								required
+							>
+								Repeat Every
+							</FieldLabel>
 							<div className="relative min-w-0">
 								<input
+									{...ctl("rule.interval")}
 									type="number"
 									min="1"
 									value={interval}
@@ -366,7 +431,7 @@ export const ScheduleConfiguration = ({
 										)
 									}
 									disabled={isLoading}
-									className={`${INPUT} pr-16`}
+									className={`${INPUT} pr-16 ${inv("rule.interval")}`}
 									placeholder="1"
 								/>
 								{showUndo("interval") && (
@@ -392,9 +457,18 @@ export const ScheduleConfiguration = ({
 					{frequency === "weekly" && (
 						<div className="mt-2 lg:mt-3">
 							<div className="flex items-center gap-2 mb-1.5">
-								<label className="text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-									Repeat On *
-								</label>
+								<FieldLabel
+									messageId={`${fid}-rule.by_weekday-msg`}
+									error={
+										fe[
+											"rule.by_weekday"
+										]
+									}
+									required
+									className="text-xs font-medium text-text-tertiary uppercase tracking-wider"
+								>
+									Repeat On
+								</FieldLabel>
 								{showUndo("selectedWeekdays") && (
 									<button
 										type="button"
@@ -442,11 +516,17 @@ export const ScheduleConfiguration = ({
 					{/* Monthly */}
 					{frequency === "monthly" && (
 						<div className="mt-2 lg:mt-3 min-w-0">
-							<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-								Day of Month *
-							</label>
+							<FieldLabel
+								{...lbl("rule.by_month_day")}
+								required
+							>
+								Day of Month
+							</FieldLabel>
 							<div className="relative min-w-0">
 								<input
+									{...ctl(
+										"rule.by_month_day"
+									)}
 									type="number"
 									min="1"
 									max="31"
@@ -464,7 +544,7 @@ export const ScheduleConfiguration = ({
 										)
 									}
 									disabled={isLoading}
-									className={`${INPUT} pr-8`}
+									className={`${INPUT} pr-8 ${inv("rule.by_month_day")}`}
 									placeholder="1–31"
 								/>
 								{showUndo("monthDay") && (
@@ -487,11 +567,26 @@ export const ScheduleConfiguration = ({
 					{frequency === "yearly" && (
 						<div className="grid grid-cols-2 gap-2 lg:gap-3 mt-2 lg:mt-3 min-w-0">
 							<div className="min-w-0">
-								<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-									Month *
-								</label>
+								<FieldLabel
+									{...lbl("rule.by_month")}
+									required
+								>
+									Month
+								</FieldLabel>
 								<div className="relative min-w-0">
 									<Dropdown
+										id={`${fid}-rule.by_month`}
+										aria-describedby={describedBy(
+											`${fid}-rule.by_month-msg`,
+											fe[
+												"rule.by_month"
+											]
+										)}
+										error={
+											!!fe[
+												"rule.by_month"
+											]
+										}
 										entries={
 											<>
 												<option value="">
@@ -556,11 +651,19 @@ export const ScheduleConfiguration = ({
 							</div>
 
 							<div className="min-w-0">
-								<label className="block mb-0.5 lg:mb-1 text-[10px] font-medium text-text-tertiary uppercase tracking-wider">
-									Day of Month *
-								</label>
+								<FieldLabel
+									{...lbl(
+										"rule.by_month_day"
+									)}
+									required
+								>
+									Day of Month
+								</FieldLabel>
 								<div className="relative min-w-0">
 									<input
+										{...ctl(
+											"rule.by_month_day"
+										)}
 										type="number"
 										min="1"
 										max="31"
@@ -579,7 +682,7 @@ export const ScheduleConfiguration = ({
 											)
 										}
 										disabled={isLoading}
-										className={`${INPUT} pr-8`}
+										className={`${INPUT} pr-8 ${inv("rule.by_month_day")}`}
 										placeholder="1–31"
 									/>
 									{showUndo("monthDay") && (

@@ -122,16 +122,20 @@ describe("ReceiveStockModal — fractional quantity", () => {
 		expect(mockReceive.mock.calls[0][0].qty).toBe(0.5);
 	});
 
-	it("rejects a blank or non-positive quantity with 'greater than 0'", async () => {
+	it("rejects a blank or non-positive quantity with 'more than 0'", async () => {
 		wrap(<ReceiveStockModal isOpen onClose={vi.fn()} item={batchItem} />);
 
+		// Not shown before the first attempt.
 		await setQty("");
+		expect(screen.queryByText("Must be more than 0")).not.toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Receive Stock" }));
-		expect(screen.getByText("Quantity must be greater than 0.")).toBeInTheDocument();
+		const message = screen.getByText("Must be more than 0");
+		expect(screen.getByLabelText("Quantity")).toHaveAttribute("aria-invalid", "true");
+		expect(screen.getByLabelText("Quantity")).toHaveAttribute("aria-describedby", message.id);
 
 		await setQty("0");
 		await userEvent.click(screen.getByRole("button", { name: "Receive Stock" }));
-		expect(screen.getByText("Quantity must be greater than 0.")).toBeInTheDocument();
+		expect(screen.getByText("Must be more than 0")).toBeInTheDocument();
 		expect(mockReceive).not.toHaveBeenCalled();
 	});
 
@@ -140,7 +144,7 @@ describe("ReceiveStockModal — fractional quantity", () => {
 
 		await setQty("2.505");
 		await userEvent.click(screen.getByRole("button", { name: "Receive Stock" }));
-		expect(screen.getByText("Quantity must be to two decimal places.")).toBeInTheDocument();
+		expect(screen.getByText("Max 2 decimals")).toBeInTheDocument();
 		expect(mockReceive).not.toHaveBeenCalled();
 	});
 
@@ -149,9 +153,15 @@ describe("ReceiveStockModal — fractional quantity", () => {
 
 		await setQty("2.5");
 		await userEvent.click(screen.getByRole("button", { name: "Receive Stock" }));
-		expect(
-			screen.getByText("Quantity must be a whole number of units for a serialized item."),
-		).toBeInTheDocument();
+		expect(screen.getByText("Whole units only (serialized)")).toBeInTheDocument();
+		expect(mockReceive).not.toHaveBeenCalled();
+	});
+
+	it("shows a missing batch number in the footer, beside the buttons", async () => {
+		wrap(<ReceiveStockModal isOpen onClose={vi.fn()} item={batchItem} />);
+
+		await userEvent.click(screen.getByRole("button", { name: "Receive Stock" }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Enter a batch/lot number.");
 		expect(mockReceive).not.toHaveBeenCalled();
 	});
 

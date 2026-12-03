@@ -586,7 +586,7 @@ export const CreateJobVisitSchema = z
 	.object({
 		job_id: z.string().uuid("Invalid job ID"),
 
-		name: z.string().min(1, "Visit name is required").max(255),
+		name: z.string().min(1, "Required").max(255),
 		description: z.string().optional().nullable(),
 
 		arrival_constraint: z.enum(ArrivalConstraintValues),
@@ -595,22 +595,22 @@ export const CreateJobVisitSchema = z
 		scheduled_end_at: z.coerce.date({ message: "End time is required" }),
 		arrival_time: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		arrival_window_start: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		arrival_window_end: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 		finish_time: z
 			.string()
-			.regex(/^\d{2}:\d{2}$/, "Time must be in HH:MM format")
+			.regex(/^\d{2}:\d{2}$/, "Use HH:MM")
 			.optional()
 			.nullable(),
 
@@ -643,7 +643,7 @@ export const CreateJobVisitSchema = z
 			return data.scheduled_end_at > data.scheduled_start_at;
 		},
 		{
-			message: "End time must be after start time",
+			message: "Must be after arrival",
 			path: ["scheduled_end_at"],
 		}
 	)
@@ -655,7 +655,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival time is required when constraint is 'at'",
+			message: "Required",
 			path: ["arrival_time"],
 		}
 	)
@@ -670,7 +670,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival window start and end are required for 'between' constraint",
+			message: "Start and end required",
 			path: ["arrival_window_start"],
 		}
 	)
@@ -682,7 +682,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Arrival deadline is required for 'by' constraint",
+			message: "Required",
 			path: ["arrival_window_end"],
 		}
 	)
@@ -698,7 +698,7 @@ export const CreateJobVisitSchema = z
 			return true;
 		},
 		{
-			message: "Finish time is required for 'at' or 'by' constraint",
+			message: "Required",
 			path: ["finish_time"],
 		}
 	);

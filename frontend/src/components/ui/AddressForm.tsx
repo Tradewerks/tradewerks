@@ -13,6 +13,10 @@ interface AddressFormProps {
 	originalValue?: string;
 	originalCoords?: { lat: number; lon: number } | undefined;
 	dropdownPosition?: DropdownPosition;
+	/** Put on the inner input so a FieldLabel's htmlFor and focusFirstInvalid reach it. */
+	id?: string;
+	error?: boolean;
+	"aria-describedby"?: string;
 }
 
 const AddressForm = ({
@@ -22,6 +26,9 @@ const AddressForm = ({
 	originalValue = "",
 	originalCoords,
 	dropdownPosition = "below",
+	id,
+	error = false,
+	"aria-describedby": ariaDescribedBy,
 }: AddressFormProps) => {
 	const MAPBOX_KEY = import.meta.env.VITE_MAPBOX_TOKEN;
 	if (!MAPBOX_KEY) console.error("Issue loading Mapbox public key!");
@@ -144,6 +151,26 @@ const AddressForm = ({
 		};
 	}, []);
 
+	// Mapbox renders its own <input>; hand it the same a11y wiring every other field gets.
+	useEffect(() => {
+		const root = geocoderRef.current;
+		if (!root) return;
+		const apply = () => {
+			const input = root.querySelector<HTMLInputElement>("input");
+			if (!input) return;
+			const set = (name: string, value: string | undefined) =>
+				value === undefined ? input.removeAttribute(name) : input.setAttribute(name, value);
+			set("id", id);
+			set("aria-invalid", error ? "true" : undefined);
+			set("aria-describedby", ariaDescribedBy);
+		};
+		apply();
+		// The input mounts after the custom element upgrades.
+		const observer = new MutationObserver(apply);
+		observer.observe(root, { childList: true, subtree: true });
+		return () => observer.disconnect();
+	}, [id, error, ariaDescribedBy]);
+
 	// NOTE: These tokens mirror theme.css. If Mapbox Search JS uses shadow DOM,
 	// var() may not resolve — revert to hex values and add a TODO comment.
 	const theme = {
@@ -155,22 +182,31 @@ const AddressForm = ({
 			fontWeightSemibold: "600",
 			fontWeightBold: "700",
 			minWidth: "100%",
-			padding: "0.5rem 0.75rem",
+			// 6px/10px + 1.4 line-height lands on the 34px every other control uses.
+			padding: "0.375rem 0.625rem",
 			spacing: "0.25rem",
-			borderRadius: "6px",
+			borderRadius: "4px",
 			colorBackground: "var(--color-mapbox-bg)",
 			colorBackgroundHover: "var(--color-mapbox-bg-hover)",
 			colorBackgroundActive: "var(--color-mapbox-bg-hover)",
 			colorText: "var(--color-text-primary)",
 			colorPrimary: "var(--color-primary)",
 			colorSecondary: "var(--color-mapbox-bg-hover)",
-			border: "1px solid var(--color-mapbox-border)",
+			border: error ? "1px solid var(--color-error)" : "1px solid var(--color-border)",
 			paddingModal: "0.5rem",
 			paddingFooterLabel: "0.25rem",
 		},
 		cssText: `
 			input {
 				color: var(--color-text-primary) !important;
+			}
+			/* Mapbox fixes the input at 36px; match the 34px box (32 + border) of other controls. */
+			.Input {
+				height: 32px !important;
+			}
+			.SearchIcon, .ActionIcon {
+				margin-top: 6px !important;
+				margin-bottom: 6px !important;
 			}
 			.mapboxgl-ctrl-geocoder--input {
 				background: transparent !important;

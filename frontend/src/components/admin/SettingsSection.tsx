@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, type ReactNode } from "react";
+import { useMemo, useRef, useState, useEffect, type ReactNode } from "react";
 import { Upload, Trash2, Building2, Loader2 } from "lucide-react";
 import {
 	useOrgSettings,
@@ -18,6 +18,12 @@ import AddressForm from "../../components/ui/AddressForm";
 import type { GeocodeResult } from "../../types/location";
 import TaxSettingsSection from "./TaxSettingsSection";
 import { usePermission } from "../../hooks/usePermission";
+import { FieldLabel, FIELD_INVALID, describedBy } from "../ui/forms/FormField";
+import { FormFooterError } from "../ui/forms/FormFooterError";
+import { useRevealedErrors, type FieldErrors } from "../ui/forms/formErrors";
+import { errorMessage } from "../../util/util";
+
+const SETTINGS_LABEL = "mb-1 block text-xs font-medium text-text-tertiary";
 
 // ── Layout primitive ─────────────────────────────────────────────────────────
 
@@ -151,12 +157,9 @@ function OrgSettingsSection() {
 	const [logoImgError, setLogoImgError] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [saveSuccess, setSaveSuccess] = useState(false);
-	const [nameError, setNameError] = useState<string | null>(null);
-	const [brandColorError, setBrandColorError] = useState<string | null>(null);
 	// Kept as text, not a number: an in-progress "1" or a cleared field are both
 	// valid states the numeric form value cannot hold.
 	const [threshold, setThreshold] = useState("");
-	const [thresholdError, setThresholdError] = useState<string | null>(null);
 
 	const { data: org, isLoading } = useOrgSettings();
 	const uploadMutation = useUploadOrgLogo();
@@ -210,9 +213,12 @@ function OrgSettingsSection() {
 		setUploadError(null);
 		try {
 			await uploadMutation.mutateAsync(file);
-		} catch {
+		} catch (err) {
 			setUploadError(
-				"Upload failed. Ensure the file is a JPEG, PNG, or WebP under 5MB."
+				errorMessage(
+					err,
+					"Upload failed. Ensure the file is a JPEG, PNG, or WebP under 5MB."
+				)
 			);
 		}
 		if (fileInputRef.current) fileInputRef.current.value = "";
@@ -222,8 +228,8 @@ function OrgSettingsSection() {
 		setDeleteError(null);
 		try {
 			await deleteMutation.mutateAsync();
-		} catch {
-			setDeleteError("Failed to remove logo. Please try again.");
+		} catch (err) {
+			setDeleteError(errorMessage(err, "Failed to remove logo. Please try again."));
 		}
 	};
 
@@ -235,34 +241,28 @@ function OrgSettingsSection() {
 		setForm((prev) => ({ ...prev, address: "", coords: null }));
 	};
 
+	const trimmedThreshold = threshold.trim();
+	const parsedThreshold = trimmedThreshold === "" ? null : Number(trimmedThreshold);
+
+	const fieldErrors = useMemo(() => {
+		const out: FieldErrors = {};
+		if (!form.name?.trim()) out.name = "Required";
+		if (form.brand_color && !HEX_COLOR_RE.test(form.brand_color))
+			out.brand_color = "6-digit hex, e.g. #1e3a5f";
+		if (
+			parsedThreshold !== null &&
+			(!Number.isFinite(parsedThreshold) || parsedThreshold < 0)
+		)
+			out.threshold = "Must be 0 or more";
+		return out;
+	}, [form.name, form.brand_color, parsedThreshold]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors);
+
 	const handleSave = async (e: React.FormEvent) => {
 		e.preventDefault();
 		setSaveError(null);
 		setSaveSuccess(false);
-		setNameError(null);
-		setBrandColorError(null);
-		setThresholdError(null);
-
-		if (!form.name?.trim()) {
-			setNameError("Organization name is required.");
-			return;
-		}
-
-		if (form.brand_color && !HEX_COLOR_RE.test(form.brand_color)) {
-			setBrandColorError("Enter a valid 6-digit hex color, e.g. #1e3a5f.");
-			return;
-		}
-
-		const trimmedThreshold = threshold.trim();
-		const parsedThreshold =
-			trimmedThreshold === "" ? null : Number(trimmedThreshold);
-		if (
-			parsedThreshold !== null &&
-			(!Number.isFinite(parsedThreshold) || parsedThreshold < 0)
-		) {
-			setThresholdError("Enter an amount of 0 or more, or leave blank to disable.");
-			return;
-		}
+		if (!attempt()) return;
 
 		try {
 			// A null server color shows as the default in the picker; sending it back
@@ -270,7 +270,7 @@ function OrgSettingsSection() {
 			const omitBrandColor =
 				org?.brand_color == null && form.brand_color === DEFAULT_BRAND_COLOR;
 			const saved = await updateMutation.mutateAsync({
-				name: form.name.trim(),
+				name: (form.name ?? "").trim(),
 				phone: form.phone || null,
 				address: form.address || null,
 				coords: form.coords || null,
@@ -288,8 +288,8 @@ function OrgSettingsSection() {
 			setSaveSuccess(true);
 			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 			saveTimerRef.current = setTimeout(() => setSaveSuccess(false), 3000);
-		} catch {
-			setSaveError("Failed to save changes. Please try again.");
+		} catch (err) {
+			setSaveError(errorMessage(err, "Failed to save changes. Please try again."));
 		}
 	};
 
@@ -389,12 +389,14 @@ function OrgSettingsSection() {
 			<form onSubmit={handleSave} className="px-5 py-5">
 				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<div className="sm:col-span-2">
-						<label
+						<FieldLabel
 							htmlFor="settings-name"
-							className="mb-1 block text-xs font-medium text-text-tertiary"
+							messageId="settings-name-msg"
+							error={errors.name}
+							className={SETTINGS_LABEL}
 						>
 							Organization Name
-						</label>
+						</FieldLabel>
 						{isLoading ? (
 							<div className="h-8 animate-pulse rounded-md bg-surface" />
 						) : (
@@ -408,19 +410,11 @@ function OrgSettingsSection() {
 										...prev,
 										name: val,
 									}));
-									setNameError(
-										val.trim() === ""
-											? "Organization name is required."
-											: null
-									);
 								}}
-								className={`${inputBase} ${nameError ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+								aria-invalid={!!errors.name}
+								aria-describedby={describedBy("settings-name-msg", errors.name)}
+								className={`${inputBase} ${errors.name ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 							/>
-						)}
-						{nameError && (
-							<p className="mt-1 text-xs text-error-text">
-								{nameError}
-							</p>
 						)}
 					</div>
 
@@ -566,9 +560,14 @@ function OrgSettingsSection() {
 
 				{/* Branding */}
 				<div className="mt-5">
-					<span className="mb-1 block text-xs font-medium text-text-tertiary">
+					<FieldLabel
+						htmlFor="settings-brand-color"
+						messageId="settings-brand-color-msg"
+						error={errors.brand_color}
+						className={SETTINGS_LABEL}
+					>
 						Brand Color
-					</span>
+					</FieldLabel>
 					<p className="mb-2 text-xs text-text-muted">
 						Used as the accent color in outgoing client emails.
 					</p>
@@ -585,32 +584,38 @@ function OrgSettingsSection() {
 							}
 							onChange={(e) => {
 								setForm((prev) => ({ ...prev, brand_color: e.target.value }));
-								setBrandColorError(null);
 							}}
 							className="h-8 w-10 cursor-pointer rounded border border-border bg-surface p-0.5"
 						/>
 						<input
+							id="settings-brand-color"
 							type="text"
 							value={form.brand_color ?? ""}
 							onChange={(e) => {
 								setForm((prev) => ({ ...prev, brand_color: e.target.value }));
-								setBrandColorError(null);
 							}}
 							placeholder="#1e3a5f"
-							className={`${inputBase} max-w-[140px] font-mono ${brandColorError ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+							aria-invalid={!!errors.brand_color}
+							aria-describedby={describedBy(
+								"settings-brand-color-msg",
+								errors.brand_color
+							)}
+							className={`${inputBase} max-w-[140px] font-mono ${errors.brand_color ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 						/>
 					</div>
-					{brandColorError && (
-						<p className="mt-1 text-xs text-error-text">{brandColorError}</p>
-					)}
 				</div>
 
 
 				{/* Field purchase second sign-off */}
 				<div className="mt-5">
-					<span className="mb-1 block text-xs font-medium text-text-tertiary">
+					<FieldLabel
+						htmlFor="settings-threshold"
+						messageId="settings-threshold-msg"
+						error={errors.threshold}
+						className={SETTINGS_LABEL}
+					>
 						Second Sign-Off Threshold
-					</span>
+					</FieldLabel>
 					<p className="mb-2 text-xs text-text-muted">
 						Field purchases at or above this amount need a second approver before
 						they are approved and stock moves. Leave blank to disable.
@@ -618,19 +623,18 @@ function OrgSettingsSection() {
 					<div className="flex items-center gap-2">
 						<span className="text-xs text-text-muted">$</span>
 						<input
+							id="settings-threshold"
 							type="number"
 							min="0"
 							step="0.01"
 							value={threshold}
 							onChange={(e) => setThreshold(e.target.value)}
 							placeholder="Disabled"
-							aria-label="Second sign-off threshold"
-							className={`${inputBase} max-w-[140px] ${thresholdError ? "!border-error focus:!border-error focus:!ring-error" : ""}`}
+							aria-invalid={!!errors.threshold}
+							aria-describedby={describedBy("settings-threshold-msg", errors.threshold)}
+							className={`${inputBase} max-w-[140px] ${errors.threshold ? `${FIELD_INVALID} focus:!ring-error` : ""}`}
 						/>
 					</div>
-					{thresholdError && (
-						<p className="mt-1 text-xs text-error-text">{thresholdError}</p>
-					)}
 				</div>
 
 				<div className="mt-5 flex items-center gap-3">
@@ -655,11 +659,7 @@ function OrgSettingsSection() {
 							Changes saved.
 						</span>
 					)}
-					{saveError && (
-						<span className="text-xs text-error-text">
-							{saveError}
-						</span>
-					)}
+					<FormFooterError message={saveError} />
 				</div>
 			</form>
 		</div>
@@ -707,7 +707,7 @@ function CostingSettingsSection() {
 	const [overhead, setOverhead] = useState("");
 	const [perMile, setPerMile] = useState("");
 	const [rate, setRate] = useState("");
-	const [error, setError] = useState<string | null>(null);
+	const [saveError, setSaveError] = useState<string | null>(null);
 	const [saved, setSaved] = useState(false);
 
 	useEffect(() => {
@@ -717,28 +717,29 @@ function CostingSettingsSection() {
 		setRate(costing.overhead_rate_per_hour ?? "");
 	}, [costing]);
 
+	const parsedOverhead = Number(overhead);
+	const parsedPerMile = Number(perMile);
+	// Blank is legal here and means "not set" — the report dashes overhead rather
+	// than pricing it at 0.
+	const parsedRate = rate.trim() === "" ? null : Number(rate);
+
+	const fieldErrors = useMemo(() => {
+		const out: FieldErrors = {};
+		const required = (raw: string, n: number) =>
+			raw.trim() === "" ? "Required" : Number.isNaN(n) || n < 0 ? "Must be 0 or more" : null;
+		const o = required(overhead, parsedOverhead);
+		if (o) out["costing-overhead"] = o;
+		const m = required(perMile, parsedPerMile);
+		if (m) out["costing-per-mile"] = m;
+		if (parsedRate !== null && (Number.isNaN(parsedRate) || parsedRate < 0))
+			out["costing-rate"] = "Must be 0 or more";
+		return out;
+	}, [overhead, perMile, parsedOverhead, parsedPerMile, parsedRate]);
+	const { shown: errors, attempt } = useRevealedErrors(fieldErrors);
+
 	const handleSave = async () => {
-		const parsedOverhead = Number(overhead);
-		const parsedPerMile = Number(perMile);
-		if (
-			overhead.trim() === "" ||
-			perMile.trim() === "" ||
-			Number.isNaN(parsedOverhead) ||
-			Number.isNaN(parsedPerMile) ||
-			parsedOverhead < 0 ||
-			parsedPerMile < 0
-		) {
-			setError("Monthly overhead and cost per mile must be numbers of 0 or more");
-			return;
-		}
-		// Blank is legal here and means "not set" — the report dashes overhead rather
-		// than pricing it at 0.
-		const parsedRate = rate.trim() === "" ? null : Number(rate);
-		if (parsedRate !== null && (Number.isNaN(parsedRate) || parsedRate < 0)) {
-			setError("Overhead rate must be a number of 0 or more, or blank");
-			return;
-		}
-		setError(null);
+		setSaveError(null);
+		if (!attempt()) return;
 		try {
 			await updateMutation.mutateAsync({
 				monthly_overhead: parsedOverhead,
@@ -747,8 +748,8 @@ function CostingSettingsSection() {
 			});
 			setSaved(true);
 			setTimeout(() => setSaved(false), 2000);
-		} catch {
-			setError("Could not save costing settings");
+		} catch (err) {
+			setSaveError(errorMessage(err, "Could not save costing settings"));
 		}
 	};
 
@@ -762,9 +763,14 @@ function CostingSettingsSection() {
 		placeholder?: string,
 	) => (
 		<div>
-			<label htmlFor={id} className="mb-1 block text-xs font-medium text-text-tertiary">
+			<FieldLabel
+				htmlFor={id}
+				messageId={`${id}-msg`}
+				error={errors[id]}
+				className={SETTINGS_LABEL}
+			>
 				{label}
-			</label>
+			</FieldLabel>
 			<p className="mb-2 text-xs text-text-muted">{help}</p>
 			<div className="flex items-center gap-2">
 				<span className="text-xs text-text-muted">$</span>
@@ -776,7 +782,9 @@ function CostingSettingsSection() {
 					value={value}
 					onChange={(e) => onChange(e.target.value)}
 					placeholder={placeholder}
-					className={`${inputBase} max-w-[140px]`}
+					aria-invalid={!!errors[id]}
+					aria-describedby={describedBy(`${id}-msg`, errors[id])}
+					className={`${inputBase} max-w-[140px] ${errors[id] ? FIELD_INVALID : ""}`}
 					disabled={updateMutation.isPending}
 				/>
 				<span className="text-xs text-text-muted">{unit}</span>
@@ -835,7 +843,7 @@ function CostingSettingsSection() {
 						{updateMutation.isPending ? "Saving…" : "Save Changes"}
 					</button>
 					{saved && <span className="text-xs text-success-text">Changes saved.</span>}
-					{error && <span className="text-xs text-error-text">{error}</span>}
+					<FormFooterError message={saveError} />
 				</div>
 			</form>
 		</div>

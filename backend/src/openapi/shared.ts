@@ -37,7 +37,16 @@ const errorEnvelope = z
 	.object({
 		success: z.literal(false),
 		data: z.null(),
-		error: z.object({ code: z.string(), message: z.string() }),
+		error: z.object({
+			code: z.string(),
+			message: z.string(),
+			fields: z
+				.record(z.string(), z.string())
+				.optional()
+				.describe(
+					"Validation failures only: first message per dotted input path, e.g. `{ \"lines.0.qty\": \"Must be positive\" }`",
+				),
+		}),
 	})
 	.meta({ id: "Error" });
 

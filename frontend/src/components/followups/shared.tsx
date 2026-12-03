@@ -12,18 +12,10 @@ import {
 } from "../../types/followups";
 
 // ============================================================================
-// SHARED STYLE PRIMITIVES — mirrors CreateClient.tsx's LABEL/INPUT pattern,
-// used across the modal forms in this feature.
+// SHARED STYLE PRIMITIVES — the app-wide field styles, re-exported for this feature.
 // ============================================================================
 
-export const LABEL =
-	"block mb-0.5 text-xs font-medium text-text-tertiary uppercase tracking-wider";
-
-export const INPUT =
-	"border border-border px-2.5 h-[34px] w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors";
-
-export const TEXTAREA =
-	"border border-border px-2.5 py-2 w-full rounded bg-base text-text-primary text-sm focus:border-primary focus:outline-none transition-colors resize-none";
+export { LABEL, INPUT, TEXTAREA } from "../ui/forms/fieldStyles";
 
 // ============================================================================
 // TOGGLE — matches the pill switch used in SettingsSection.tsx

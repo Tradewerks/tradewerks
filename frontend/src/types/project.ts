@@ -99,23 +99,23 @@ const endNotBeforeStart = (d: { starts_at?: string | null; target_end_at?: strin
     new Date(d.target_end_at).getTime() >= new Date(d.starts_at).getTime();
 
 const END_BEFORE_START = {
-    message: "Target end date cannot be before the start date",
+    message: "Can't be before start date",
     path: ["target_end_at"],
 };
 
 export const CreateProjectSchema = z
     .object({
-        name: z.string().min(1, "Project name is required"),
-        client_id: z.string().uuid("Please select a client"),
+        name: z.string().min(1, "Required"),
+        client_id: z.string().uuid("Select a client"),
         description: z.string(),
         status: z.enum(ProjectStatusValues).default("Planning"),
         priority: z.enum(PriorityValues).default("Medium"),
         address: z.string().optional(),
         coords: CoordsSchema.optional(),
         budget: z
-            .number({ error: "Budget must be a valid number" })
-            .nonnegative("Budget cannot be negative")
-            .max(BUDGET_MAX, "Budget is too large")
+            .number({ error: "Enter a number" })
+            .nonnegative("Must be 0 or more")
+            .max(BUDGET_MAX, "Too large")
             .optional(),
         starts_at: z.string().datetime().optional(),
         target_end_at: z.string().datetime().optional(),
@@ -125,17 +125,17 @@ export const CreateProjectSchema = z
 
 export const UpdateProjectSchema = z
     .object({
-        name: z.string().min(1, "Project name is required").optional(),
-        client_id: z.string().uuid("Please select a client").optional(),
+        name: z.string().min(1, "Required").optional(),
+        client_id: z.string().uuid("Select a client").optional(),
         description: z.string().optional(),
         status: z.enum(ProjectStatusValues).optional(),
         priority: z.enum(PriorityValues).optional(),
         address: z.string().optional(),
         coords: CoordsSchema.optional(),
         budget: z
-            .number({ error: "Budget must be a valid number" })
-            .nonnegative("Budget cannot be negative")
-            .max(BUDGET_MAX, "Budget is too large")
+            .number({ error: "Enter a number" })
+            .nonnegative("Must be 0 or more")
+            .max(BUDGET_MAX, "Too large")
             .optional()
             .nullable(),
         starts_at: z.string().datetime().optional().nullable(),
