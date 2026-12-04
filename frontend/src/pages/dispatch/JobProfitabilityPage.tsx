@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { TrendingUp } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import SearchBar from "../../components/ui/SearchBar";
 import FilterChips from "../../components/ui/FilterChips";
 import PageControls from "../../components/ui/PageControls";
@@ -292,7 +292,18 @@ export default function JobProfitabilityPage() {
 
 	return (
 		<div className="text-text-primary">
-			<PageHeader title="Job Profitability" />
+			<PageHeader
+				title="Job Profitability"
+				subtitle={
+					<p className="text-sm text-text-muted">
+						Only jobs with an issued invoice. Uninvoiced work is on{" "}
+						<Link to="/dispatch/reporting/not-invoiced" className="underline hover:text-text-primary">
+							Not Invoiced
+						</Link>
+						.
+					</p>
+				}
+			/>
 
 			<div className="flex items-center gap-1 mb-4 w-fit rounded-md border border-border p-0.5">
 				<button
