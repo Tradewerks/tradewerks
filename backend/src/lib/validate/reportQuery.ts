@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PaginateParams } from "../reports/filterEngine.js";
+import { ErrorCodes, httpError } from "../../types/responses.js";
 
 const columnTypeSchema = z.enum(["text", "number", "date", "currency"]);
 
@@ -74,5 +75,6 @@ export const parsePaginateQuery = (query: Record<string, unknown>): PaginatePara
 		page: asNumber(query.page),
 		limit: asNumber(query.limit),
 	});
-	return parsed.success ? parsed.data : {};
+	if (!parsed.success) throw httpError(400, ErrorCodes.VALIDATION_ERROR, `Invalid report query: ${parsed.error.issues[0]?.path.join(".")}`);
+	return parsed.data;
 };
