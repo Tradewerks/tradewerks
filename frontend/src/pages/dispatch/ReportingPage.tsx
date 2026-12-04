@@ -170,6 +170,11 @@ const REPORT_CATEGORIES: ReportCategory[] = [
 				to: "/dispatch/timesheets",
 			},
 			{
+				title: "Mileage",
+				description: "Estimated drive miles per technician and visit",
+				to: "/dispatch/mileage",
+			},
+			{
 				title: "Technician Scorecard",
 				description: "Revenue, hours, and on-time rate per technician",
 				to: "/dispatch/reporting/technician-scorecard",
