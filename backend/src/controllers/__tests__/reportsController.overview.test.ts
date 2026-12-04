@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { getOverviewMetrics } from "../reportsController.js";
 
+vi.mock("../../lib/reports/reportTime.js", async (o) => ({ ...(await o<object>()), orgTimezone: async () => "UTC" }));
+
 vi.mock("../../db.js", () => {
 	const $extends = vi.fn();
 	// Approved in window: 5, mostly older quotes. Created in window: 2, one approved.

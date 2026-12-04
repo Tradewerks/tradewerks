@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+vi.mock("../../lib/reports/reportTime.js", async (o) => ({ ...(await o<object>()), orgTimezone: async () => "UTC" }));
 import {
 	getJobBacklog,
 	getFieldAddedRevenueReport,

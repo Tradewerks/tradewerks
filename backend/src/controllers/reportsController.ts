@@ -26,6 +26,7 @@ import {
 import type { PaginateParams } from "../lib/reports/filterEngine.js";
 import { utcDayRange } from "../lib/dayRange.js";
 import { round2 } from "../lib/reports/numbers.js";
+import { atTz, monthKeyIn, monthStartIn, orgTimezone, yearMonthIn } from "../lib/reports/reportTime.js";
 import { getOrgRealmId } from "../services/quickbooksService.js";
 import { log } from "../services/appLogger.js";
 import { createErrorResponse, ErrorCodes, httpError } from "../types/responses.js";
@@ -57,8 +58,8 @@ export const reportInstant = (value: string): Date => {
 	return d;
 };
 
-// One report bound. A bare `YYYY-MM-DD` means "that whole UTC day", so it is
-// widened to the day's start or end. Anything else (the frontend sends full ISO
+// One report bound. Routes turn a bare `YYYY-MM-DD` into org-day instants
+// (orgDayBound); one that still arrives here is widened to the whole UTC day. Anything else (the frontend sends full ISO
 // instants for the user's local range) is used exactly as sent — flooring those
 // to UTC day bounds stretched every window by up to a day at each end for any
 // non-UTC user and double-counted rows at the seams.
@@ -150,9 +151,11 @@ export const getOverviewMetrics = async (
 	const start = reportInstant(startDate);
 	const end = reportInstant(endDate);
 	const sdb = getScopedDb(organizationId);
-	// Last Month
-	const previousStart = new Date(start.getFullYear(), start.getMonth() - 1, 1);
-	const previousEnd = new Date(start.getFullYear(), start.getMonth(), 0, 23, 59, 59, 999);
+	// Last Month, on the org's calendar
+	const tz = await orgTimezone(organizationId);
+	const { year: sy, month: sm } = yearMonthIn(start, tz);
+	const previousStart = monthStartIn(sy, sm - 1, tz);
+	const previousEnd = new Date(monthStartIn(sy, sm, tz).getTime() - 1);
 
 	// Current period
 	const [
@@ -389,19 +392,20 @@ export const getRevenueYTD = async (
 	organizationId: string,
 	year?: number,
 ) => {
-	const currentYear = year ?? new Date().getFullYear();
+	const tz = await orgTimezone(organizationId);
+	const currentYear = year ?? yearMonthIn(new Date(), tz).year;
 	const previousYear = currentYear - 1;
 
 	const sdb = getScopedDb(organizationId);
 
-	const previousYearStart = new Date(`${previousYear}-01-01T00:00:00.000Z`);
-	const currentYearEnd = new Date(`${currentYear + 1}-01-01T00:00:00.000Z`);
+	const previousYearStart = monthStartIn(previousYear, 1, tz);
+	const currentYearEnd = monthStartIn(currentYear + 1, 1, tz);
 
 	const [monthlyRevenue, monthlyForecast] = await Promise.all([
 		sdb.$queryRaw<MonthlyRevenueRow[]>`
 			SELECT
-				EXTRACT(MONTH FROM jv.actual_end_at)::int AS month,
-				EXTRACT(YEAR FROM jv.actual_end_at)::int AS year,
+				EXTRACT(MONTH FROM ${atTz(Prisma.sql`jv.actual_end_at`, tz)})::int AS month,
+				EXTRACT(YEAR FROM ${atTz(Prisma.sql`jv.actual_end_at`, tz)})::int AS year,
 				SUM(jv.total)::text AS total
 			FROM job_visit jv
 			JOIN job j ON j.id = jv.job_id
@@ -414,8 +418,8 @@ export const getRevenueYTD = async (
 		`,
 		sdb.$queryRaw<MonthlyRevenueRow[]>`
 			SELECT
-				EXTRACT(MONTH FROM jv.scheduled_start_at)::int AS month,
-				EXTRACT(YEAR FROM jv.scheduled_start_at)::int AS year,
+				EXTRACT(MONTH FROM ${atTz(Prisma.sql`jv.scheduled_start_at`, tz)})::int AS month,
+				EXTRACT(YEAR FROM ${atTz(Prisma.sql`jv.scheduled_start_at`, tz)})::int AS year,
 				SUM(jv.total)::text AS total
 			FROM job_visit jv
 			JOIN job j ON j.id = jv.job_id
@@ -2884,16 +2888,13 @@ type FieldAddedItem = {
 	};
 };
 
-// "2026-08-14T…" → "2026-08" (UTC, matching buildDateFilter's UTC handling).
-const monthKey = (d: Date) =>
-	`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-
 // Attributes each field-addition line to a technician (reconciled_by_tech_id when set,
 // otherwise split evenly across the visit's assigned techs, otherwise "Unassigned") and
 // builds both the per-tech table rows and the per-(tech, month) revenue trend.
 export const aggregateFieldAdded = (
 	items: FieldAddedItem[],
 	techNames: Map<string, string>,
+	tz: string,
 ): { rows: FieldAddedRevenueRow[]; trend: FieldAddedRevenueTrend } => {
 	type Acc = { revenue: number; itemCount: number; jobs: Set<string> };
 	const byTech = new Map<string, Acc>();
@@ -2913,7 +2914,7 @@ export const aggregateFieldAdded = (
 	for (const item of items) {
 		const total = Number(item.total);
 		const jobId = item.visit.job_id;
-		const month = monthKey(item.visit.scheduled_start_at);
+		const month = monthKeyIn(item.visit.scheduled_start_at, tz);
 		if (item.reconciled_by_tech_id) {
 			bump(item.reconciled_by_tech_id, total, jobId, month);
 			continue;
@@ -3010,7 +3011,7 @@ export const getFieldAddedRevenueReport = async (
 	]);
 
 	const techNames = new Map<string, string>(techs.map((t) => [t.id, t.name]));
-	const { rows, trend } = aggregateFieldAdded(items, techNames);
+	const { rows, trend } = aggregateFieldAdded(items, techNames, await orgTimezone(organizationId));
 
 	return {
 		rows,
@@ -3061,10 +3062,10 @@ export const getRecurringRevenueReport = async (
 	const df = buildDateFilter(startDate, endDate);
 	const now = new Date();
 	const trailingStart = new Date(now.getTime() - TRAILING_DAYS * 24 * 60 * 60 * 1000);
-	// UTC to match date_trunc in the trend query and the gap-fill keys below.
-	const trendStart = new Date(
-		Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (TREND_MONTHS - 1), 1),
-	);
+	// Org calendar months, matching the trend query's buckets and the gap-fill keys below.
+	const tz = await orgTimezone(organizationId);
+	const nowYm = yearMonthIn(now, tz);
+	const trendStart = monthStartIn(nowYm.year, nowYm.month - (TREND_MONTHS - 1), tz);
 	// "New" is a fixed trailing-30-day window, independent of the report period.
 	const newSince = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
@@ -3116,7 +3117,7 @@ export const getRecurringRevenueReport = async (
 		}),
 		// 12-month realized recurring revenue trend 
 		sdb.$queryRaw<{ month: string; revenue: number }[]>`
-			SELECT to_char(date_trunc('month', COALESCE(i.issue_date, i.created_at)), 'YYYY-MM') AS month,
+			SELECT to_char(${atTz(Prisma.sql`COALESCE(i.issue_date, i.created_at)`, tz)}, 'YYYY-MM') AS month,
 			       SUM(i.total)::float AS revenue
 			FROM invoice i
 			WHERE i.organization_id = ${organizationId}
@@ -3247,7 +3248,7 @@ export const getRecurringRevenueReport = async (
 	const trendMap = new Map(trendRaw.map((r) => [r.month, round2(Number(r.revenue ?? 0))]));
 	const trend: RecurringRevenueTrendPoint[] = [];
 	for (let i = 0; i < TREND_MONTHS; i++) {
-		const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (TREND_MONTHS - 1) + i, 1));
+		const d = new Date(Date.UTC(nowYm.year, nowYm.month - 1 - (TREND_MONTHS - 1) + i, 1));
 		const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 		trend.push({ month: key, revenue: trendMap.get(key) ?? 0 });
 	}
@@ -3436,11 +3437,11 @@ export interface CogsTrendPoint {
 	totalCogs: number;
 }
 
-const buildCogsTrend = (events: ConsumptionCostRow[]): CogsTrendPoint[] => {
+const buildCogsTrend = (events: ConsumptionCostRow[], tz: string): CogsTrendPoint[] => {
 	const byMonth = new Map<string, number>();
 	for (const e of events) {
 		if (e.costSource === "no_cost_data") continue;
-		const month = monthKey(e.consumedAt);
+		const month = monthKeyIn(e.consumedAt, tz);
 		byMonth.set(month, (byMonth.get(month) ?? 0) + e.totalCost);
 	}
 	return [...byMonth.entries()]
@@ -3454,11 +3455,11 @@ export const getCogsByJobReport = async (
 	orgId: string
 ) => {
 	const { rows: events, truncated } = await computeConsumptionCosts(orgId, { 
-		startDate: startDate ? new Date(startDate): undefined,
-		endDate: endDate ? new Date (endDate) : undefined
+		startDate: startDate ? parseReportDate(startDate, "start") : undefined,
+		endDate: endDate ? parseReportDate(endDate, "end") : undefined,
 	});
-	
-	const trend = buildCogsTrend(events);
+
+	const trend = buildCogsTrend(events, await orgTimezone(orgId));
 
 	const byJob = new Map<string, ConsumptionCostRow[]>();
 	for (const e of events) {
@@ -3495,12 +3496,12 @@ export const getCogsByItemReport = async (
 	endDate: string | undefined, 
 	orgId: string
 ) => {
-	const { rows: events, truncated } = await computeConsumptionCosts(orgId, { 
-		startDate: startDate ? new Date(startDate): undefined,
-		endDate: endDate ? new Date (endDate) : undefined
+	const { rows: events, truncated } = await computeConsumptionCosts(orgId, {
+		startDate: startDate ? parseReportDate(startDate, "start") : undefined,
+		endDate: endDate ? parseReportDate(endDate, "end") : undefined,
 	});
 
-	const trend = buildCogsTrend(events);
+	const trend = buildCogsTrend(events, await orgTimezone(orgId));
 
 	const byItem = new Map<string, ConsumptionCostRow[]>();
 	for (const e of events) {
@@ -4086,14 +4087,12 @@ export const getJobProfitabilityReport = async (
 	// variance — a null beats a confident wrong number.
 	// shortcut: a partial month counts as a whole one, so the pool overstates on
 	// ragged ranges; upgrade to day-proration if anyone reads it closely.
-	// UTC, not local: getMonth() on "2026-03-01T00:00:00Z" reads February west of
-	// Greenwich, which silently doubles the pool on a single-month range.
-	const monthsSpanned =
-		startDate && endDate
-			? (new Date(endDate).getUTCFullYear() - new Date(startDate).getUTCFullYear()) * 12 +
-				(new Date(endDate).getUTCMonth() - new Date(startDate).getUTCMonth()) +
-				1
-			: null;
+	// Org calendar, not UTC or server-local: a local-midnight bound read in the wrong
+	// zone lands in the neighbouring month and doubles the pool on a one-month range.
+	const tz = await orgTimezone(orgId);
+	const s = startDate ? yearMonthIn(reportInstant(startDate), tz) : null;
+	const e = endDate ? yearMonthIn(reportInstant(endDate), tz) : null;
+	const monthsSpanned = s && e ? (e.year - s.year) * 12 + (e.month - s.month) + 1 : null;
 	const overheadPool =
 		monthsSpanned == null ? null : round2(Number(orgCfg?.monthly_overhead ?? 0) * monthsSpanned);
 	const absorptionVariance =

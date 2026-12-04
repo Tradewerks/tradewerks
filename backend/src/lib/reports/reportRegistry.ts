@@ -64,6 +64,8 @@ export interface ReportQuery {
 	paymentStatus?: "open" | "paid";
 	stage?: NotInvoicedStage;
 	source?: PurchaseSource;
+	// Org's IANA timezone, for dates shown in rows (orgTimezone()).
+	tz: string;
 }
 
 export interface ReportDefinition {
@@ -96,16 +98,14 @@ export interface ReportDefinition {
 	} | null>;
 }
 
-const TZ = "America/Chicago";
-
-const fmtDate = (value: Date | string | null | undefined): string =>
+const fmtDate = (tz: string, value: Date | string | null | undefined): string =>
 	value == null
 		? "—"
 		: new Date(value).toLocaleDateString("en-US", {
 				month: "short",
 				day: "numeric",
 				year: "numeric",
-				timeZone: TZ,
+				timeZone: tz,
 			});
 
 const fmtQty = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(2));
@@ -164,7 +164,7 @@ type ProjectRaw = Awaited<ReturnType<typeof getProjectsReport>>[number];
 type CogsByJobRow = Awaited<ReturnType<typeof getCogsByJobReport>>["rows"][number];
 type CogsByItemRow = Awaited<ReturnType<typeof getCogsByItemReport>>["rows"][number];
 
-const jobRow = (job: JobRaw): ReportRow => ({
+const jobRow = (tz: string) => (job: JobRaw): ReportRow => ({
 	id: job.id,
 	jobNumber: job.jobNumber,
 	name: job.name,
@@ -174,9 +174,9 @@ const jobRow = (job: JobRaw): ReportRow => ({
 	jobType: job.jobType,
 	source: job.source,
 	address: job.address || "—",
-	createdAt: fmtDate(job.createdAt),
-	completedAt: fmtDate(job.completedAt),
-	cancelledAt: fmtDate(job.cancelledAt),
+	createdAt: fmtDate(tz,job.createdAt),
+	completedAt: fmtDate(tz,job.completedAt),
+	cancelledAt: fmtDate(tz,job.cancelledAt),
 	estimatedTotal: job.estimatedTotal ?? "—",
 	actualTotal: job.actualTotal ?? "—",
 	variance: job.variance ?? "—",
@@ -186,25 +186,25 @@ const jobRow = (job: JobRaw): ReportRow => ({
 	visitCount: job.visitCount,
 });
 
-const ftfrRow = (job: FtfrRaw): ReportRow => ({
+const ftfrRow = (tz: string) => (job: FtfrRaw): ReportRow => ({
 	id: job.id,
 	jobNumber: job.jobNumber,
 	name: job.name,
 	clientName: job.clientName,
-	completedAt: fmtDate(job.completedAt),
+	completedAt: fmtDate(tz,job.completedAt),
 	visitCount: job.visitCount,
 	firstTimeFix: job.firstTimeFix ? "Yes" : "No",
 });
 
-const invoiceRow = (inv: InvoiceRaw): ReportRow => ({
+const invoiceRow = (tz: string) => (inv: InvoiceRaw): ReportRow => ({
 	id: inv.id,
 	invoiceNumber: inv.invoiceNumber,
 	clientName: inv.clientName,
 	status: inv.status,
-	issueDate: fmtDate(inv.issueDate),
-	dueDate: fmtDate(inv.dueDate),
-	paidAt: fmtDate(inv.paidAt),
-	sentAt: fmtDate(inv.sentAt),
+	issueDate: fmtDate(tz,inv.issueDate),
+	dueDate: fmtDate(tz,inv.dueDate),
+	paidAt: fmtDate(tz,inv.paidAt),
+	sentAt: fmtDate(tz,inv.sentAt),
 	total: inv.total,
 	amountPaid: inv.amountPaid,
 	balanceDue: inv.balanceDue,
@@ -214,7 +214,7 @@ const invoiceRow = (inv: InvoiceRaw): ReportRow => ({
 	qbSyncStatus: inv.qbSyncStatus,
 });
 
-const clientRow = (c: ClientRaw): ReportRow => ({
+const clientRow = (tz: string) => (c: ClientRaw): ReportRow => ({
 	id: c.id,
 	name: c.name,
 	status: c.status,
@@ -230,11 +230,11 @@ const clientRow = (c: ClientRaw): ReportRow => ({
 	openBalance: c.openBalance,
 	jobCount: c.jobCount,
 	invoiceCount: c.invoiceCount,
-	createdAt: fmtDate(c.createdAt),
-	lastActivity: fmtDate(c.lastActivity),
+	createdAt: fmtDate(tz,c.createdAt),
+	lastActivity: fmtDate(tz,c.lastActivity),
 });
 
-const inventoryRow = (item: InventoryRaw): ReportRow => ({
+const inventoryRow = (tz: string) => (item: InventoryRaw): ReportRow => ({
 	id: item.id,
 	itemName: item.name,
 	sku: item.sku ?? "—",
@@ -259,10 +259,10 @@ const inventoryRow = (item: InventoryRaw): ReportRow => ({
 	location: item.location || "—",
 	tags: item.tags?.map((t) => t.label).join(", ") || "—",
 	altIds: item.altIds?.join(", ") || "—",
-	updatedAt: fmtDate(item.updatedAt),
+	updatedAt: fmtDate(tz,item.updatedAt),
 });
 
-const quoteRow = (q: QuoteRaw): ReportRow => ({
+const quoteRow = (tz: string) => (q: QuoteRaw): ReportRow => ({
 	id: q.quoteId,
 	quoteNumber: q.quoteNumber,
 	title: q.title,
@@ -270,15 +270,15 @@ const quoteRow = (q: QuoteRaw): ReportRow => ({
 	status: quoteAdapter.statusLabels?.[q.status] ?? q.status,
 	source: q.source,
 	total: q.total,
-	createdAt: fmtDate(q.createdAt),
-	issuedAt: fmtDate(q.issuedAt),
-	sentAt: fmtDate(q.sentAt),
-	viewedAt: fmtDate(q.viewedAt),
-	approvedAt: fmtDate(q.approvedAt),
+	createdAt: fmtDate(tz,q.createdAt),
+	issuedAt: fmtDate(tz,q.issuedAt),
+	sentAt: fmtDate(tz,q.sentAt),
+	viewedAt: fmtDate(tz,q.viewedAt),
+	approvedAt: fmtDate(tz,q.approvedAt),
 	daysToApprove: q.daysToApprove ?? "—",
 });
 
-const paymentRow = (p: PaymentRaw): ReportRow => ({
+const paymentRow = (tz: string) => (p: PaymentRaw): ReportRow => ({
 	id: p.paymentId,
 	_invoiceId: p.invoiceId,
 	invoiceNumber: p.invoiceNumber,
@@ -287,7 +287,7 @@ const paymentRow = (p: PaymentRaw): ReportRow => ({
 	recordedBy: p.recordedBy ?? "—",
 	note: p.note || "—",
 	amount: p.amount,
-	paidAt: fmtDate(p.paidAt),
+	paidAt: fmtDate(tz,p.paidAt),
 	_paidAtIso: new Date(p.paidAt).toISOString(),
 	qbSynced: p.qbSynced ? "Synced" : "Not synced",
 });
@@ -306,7 +306,7 @@ const taxRow = (r: TaxRaw): ReportRow => ({
 // filtered and exported server-side: `POST /reports/export/server` runs `load`
 // + the in-memory filter and never sees the client's mappers, so any column the
 // table shows but this doesn't simply exports blank.
-const forecastRow = (r: ForecastRaw): ReportRow => ({
+const forecastRow = (tz: string) => (r: ForecastRaw): ReportRow => ({
 	id: r.itemId,
 	item: r.itemName,
 	sku: r.sku ?? "—",
@@ -330,7 +330,7 @@ const forecastRow = (r: ForecastRaw): ReportRow => ({
 	daysOfStock: r.daysOfStock != null ? `${Math.round(r.daysOfStock)}d` : "—",
 	// `~` because this is a projection off an average rate, not a date anything
 	// is scheduled for. ReorderHealthCard hedges the same way.
-	projectedStockout: r.projectedStockoutDate ? `~${fmtDate(r.projectedStockoutDate)}` : "—",
+	projectedStockout: r.projectedStockoutDate ? `~${fmtDate(tz,r.projectedStockoutDate)}` : "—",
 	health: HEALTH_LABEL[r.severity] ?? HEALTH_LABEL.unknown,
 	// Not columns in the table — carried for the export, whose reader can't see
 	// the page's window badge. The catalog label, not the stored code: a
@@ -366,22 +366,22 @@ const receivableRow = (r: ReceivableRaw): ReportRow => ({
 	total: r.total,
 });
 
-const retentionRow = (r: RetentionRaw): ReportRow => ({
+const retentionRow = (tz: string) => (r: RetentionRaw): ReportRow => ({
 	id: r.id,
 	name: r.name,
 	primaryContact: r.primaryContact || "—",
 	email: r.email || "—",
 	phone: r.phone || "—",
-	lastActivity: fmtDate(r.lastActivityAt),
+	lastActivity: fmtDate(tz,r.lastActivityAt),
 	lifetimeRevenue: r.lifetimeRevenue,
 	jobCount: r.jobCount,
 });
 
-const clvRow = (r: ClvRaw): ReportRow => ({
+const clvRow = (tz: string) => (r: ClvRaw): ReportRow => ({
 	id: r.id,
 	name: r.name,
 	primaryContact: r.primaryContact || "—",
-	firstPurchaseAt: fmtDate(r.firstPurchaseAt),
+	firstPurchaseAt: fmtDate(tz,r.firstPurchaseAt),
 	tenureMonths: r.tenureMonths,
 	jobCount: r.jobCount,
 	invoiceCount: r.invoiceCount,
@@ -416,7 +416,7 @@ const BILLING_BASIS_LABELS: Record<string, string> = {
 	none: "—",
 };
 
-const recurringPlanRow = (r: RecurringRaw): ReportRow => ({
+const recurringPlanRow = (tz: string) => (r: RecurringRaw): ReportRow => ({
 	id: r.planId,
 	name: r.name,
 	clientName: r.clientName,
@@ -424,8 +424,8 @@ const recurringPlanRow = (r: RecurringRaw): ReportRow => ({
 	billingBasis: BILLING_BASIS_LABELS[r.billingBasis] ?? r.billingBasis,
 	perPeriodAmount: r.perPeriodAmount ?? "—",
 	monthlyValue: r.monthlyValue,
-	nextInvoiceAt: fmtDate(r.nextInvoiceAt),
-	lastInvoicedAt: fmtDate(r.lastInvoicedAt),
+	nextInvoiceAt: fmtDate(tz,r.nextInvoiceAt),
+	lastInvoicedAt: fmtDate(tz,r.lastInvoicedAt),
 	occCompleted: r.occCompleted,
 	occSkipped: r.occSkipped,
 });
@@ -438,12 +438,12 @@ const lineItemTypeRow = (r: LineItemTypeRaw): ReportRow => ({
 	pctOfTotal: r.pctOfTotal,
 });
 
-const revenueLineItemRow = (r: RevenueLineItemRaw): ReportRow => ({
+const revenueLineItemRow = (tz: string) => (r: RevenueLineItemRaw): ReportRow => ({
 	id: r.id,
 	_invoiceId: r.invoiceId,
 	invoiceNumber: r.invoiceNumber,
 	clientName: r.clientName,
-	issueDate: fmtDate(r.issueDate),
+	issueDate: fmtDate(tz,r.issueDate),
 	name: r.name,
 	description: r.description || "—",
 	quantity: r.quantity,
@@ -452,7 +452,7 @@ const revenueLineItemRow = (r: RevenueLineItemRaw): ReportRow => ({
 	itemType: r.itemType,
 });
 
-const projectRow = (p: ProjectRaw): ReportRow => ({
+const projectRow = (tz: string) => (p: ProjectRaw): ReportRow => ({
 	id: p.id,
 	projectNumber: p.projectNumber,
 	name: p.name,
@@ -462,18 +462,18 @@ const projectRow = (p: ProjectRaw): ReportRow => ({
 	managerName: p.managerName ?? "—",
 	address: p.address || "—",
 	budget: p.budget ?? "—",
-	startsAt: fmtDate(p.startsAt),
-	targetEndAt: fmtDate(p.targetEndAt),
-	createdAt: fmtDate(p.createdAt),
-	completedAt: fmtDate(p.completedAt),
-	cancelledAt: fmtDate(p.cancelledAt),
+	startsAt: fmtDate(tz,p.startsAt),
+	targetEndAt: fmtDate(tz,p.targetEndAt),
+	createdAt: fmtDate(tz,p.createdAt),
+	completedAt: fmtDate(tz,p.completedAt),
+	cancelledAt: fmtDate(tz,p.cancelledAt),
 	estimatedTotal: p.estimatedTotal ?? "—",
 	actualTotal: p.actualTotal ?? "—",
 	variance: p.variance ?? "—",
 	jobCount: p.jobCount,
 })
 
-const cogsByJobRow = (r: CogsByJobRow): ReportRow => ({
+const cogsByJobRow = (tz: string) => (r: CogsByJobRow): ReportRow => ({
 	id: r.id,
 	jobNumber: r.jobNumber,
 	name: r.name,
@@ -483,10 +483,10 @@ const cogsByJobRow = (r: CogsByJobRow): ReportRow => ({
 	costCoverage: r.costCoverage,
 	itemCount: r.itemCount,
 	qtyConsumed: r.qtyConsumed,
-	lastConsumedAt: fmtDate(r.lastConsumedAt),
+	lastConsumedAt: fmtDate(tz,r.lastConsumedAt),
 });
 
-const cogsByItemRow = (r: CogsByItemRow): ReportRow => ({
+const cogsByItemRow = (tz: string) => (r: CogsByItemRow): ReportRow => ({
 	id: r.id,
 	itemName: r.name,
 	sku: r.sku ?? "—",
@@ -498,7 +498,7 @@ const cogsByItemRow = (r: CogsByItemRow): ReportRow => ({
 	costCoverage: r.costCoverage,
 	qtyConsumed: r.qtyConsumed,
 	jobCount: r.jobCount,
-	lastConsumedAt: fmtDate(r.lastConsumedAt),
+	lastConsumedAt: fmtDate(tz,r.lastConsumedAt),
 });
 
 const mapPage = <T>(
@@ -509,15 +509,15 @@ const mapPage = <T>(
 export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 	jobs: {
 		load: async (orgId, q) => ({
-			rows: (await getJobsReport(q.startDate, q.endDate, orgId)).map(jobRow),
+			rows: (await getJobsReport(q.startDate, q.endDate, orgId)).map(jobRow(q.tz)),
 		}),
 		loadPage: async (orgId, q, params) =>
-			mapPage(await getJobsReportPage(q.startDate, q.endDate, orgId, params), jobRow),
+			mapPage(await getJobsReportPage(q.startDate, q.endDate, orgId, params), jobRow(q.tz)),
 		searchKeys: searchKeysOf(JOBS_SQL_COLUMNS),
 	},
 	"first-time-fix": {
 		load: async (orgId, q) => ({
-			rows: (await getFirstTimeFixReport(q.startDate, q.endDate, orgId)).map(ftfrRow),
+			rows: (await getFirstTimeFixReport(q.startDate, q.endDate, orgId)).map(ftfrRow(q.tz)),
 		}),
 		filteredSummary: (rows) => {
 			const completedJobs = rows.length;
@@ -529,10 +529,10 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 	},
 	invoices: {
 		load: async (orgId, q) => ({
-			rows: (await getInvoicesReport(q.startDate, q.endDate, orgId)).map(invoiceRow),
+			rows: (await getInvoicesReport(q.startDate, q.endDate, orgId)).map(invoiceRow(q.tz)),
 		}),
 		loadPage: async (orgId, q, params) =>
-			mapPage(await getInvoicesReportPage(q.startDate, q.endDate, orgId, params), invoiceRow),
+			mapPage(await getInvoicesReportPage(q.startDate, q.endDate, orgId, params), invoiceRow(q.tz)),
 		searchKeys: searchKeysOf(INVOICES_SQL_COLUMNS),
 	},
 	clients: {
@@ -546,7 +546,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 					return t >= gte && t <= lte;
 				});
 			}
-			return { rows: raw.map(clientRow) };
+			return { rows: raw.map(clientRow(q.tz)) };
 		},
 	},
 	inventory: {
@@ -557,7 +557,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 					to: q.endDate ? reportInstant(q.endDate) : undefined,
 					includeInactive: q.includeInactive ?? true,
 				})
-			).map(inventoryRow),
+			).map(inventoryRow(q.tz)),
 		}),
 		loadPage: async (orgId, q, params) =>
 			mapPage(
@@ -570,7 +570,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 					},
 					params,
 				),
-				inventoryRow,
+				inventoryRow(q.tz),
 			),
 		searchKeys: searchKeysOf(INVENTORY_SQL_COLUMNS),
 	},
@@ -578,7 +578,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 		load: async (orgId, q) => {
 			const funnel = await getQuoteFunnelReport(q.startDate, q.endDate, orgId);
 			return {
-				rows: funnel.quotes.map(quoteRow),
+				rows: funnel.quotes.map(quoteRow(q.tz)),
 				summary: {
 					funnel: funnel.funnel,
 					winRate: funnel.winRate,
@@ -594,7 +594,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 			if (!page) return null;
 			const summary = await getQuoteFunnelSummary(q.startDate, q.endDate, orgId);
 			return {
-				rows: page.rows.map(quoteRow),
+				rows: page.rows.map(quoteRow(q.tz)),
 				total: page.total,
 				page: page.page,
 				pageSize: page.pageSize,
@@ -605,10 +605,10 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 	},
 	payments: {
 		load: async (orgId, q) => ({
-			rows: (await getPaymentsReport(q.startDate, q.endDate, orgId)).map(paymentRow),
+			rows: (await getPaymentsReport(q.startDate, q.endDate, orgId)).map(paymentRow(q.tz)),
 		}),
 		loadPage: async (orgId, q, params) =>
-			mapPage(await getPaymentsReportPage(q.startDate, q.endDate, orgId, params), paymentRow),
+			mapPage(await getPaymentsReportPage(q.startDate, q.endDate, orgId, params), paymentRow(q.tz)),
 		filteredSummary: (rows) => {
 			const total = rows.reduce((s, r) => s + num(r.amount), 0);
 			const count = rows.length;
@@ -649,19 +649,19 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 			// chartRows is the FULL unfiltered set: the page's severity tiles and
 			// runway chart are org-wide statements, so they can't be rebuilt from
 			// whichever page the dispatcher happens to be on.
-			return { rows: rows.map(forecastRow), summary: { chartRows: rows, truncated } };
+			return { rows: rows.map(forecastRow(q.tz)), summary: { chartRows: rows, truncated } };
 		},
 	},
 	"client-retention": {
 		load: async (orgId, q) => ({
 			rows: (
 				await getClientRetentionReport(orgId, { lookbackDays: q.lookbackDays ?? 180 })
-			).map(retentionRow),
+			).map(retentionRow(q.tz)),
 		}),
 	},
 	"client-lifetime-value": {
-		load: async (orgId) => ({
-			rows: (await getClientLifetimeValueReport(orgId)).map(clvRow),
+		load: async (orgId, q) => ({
+			rows: (await getClientLifetimeValueReport(orgId)).map(clvRow(q.tz)),
 		}),
 		filteredSummary: (rows) => {
 			const clientCount = rows.length;
@@ -701,7 +701,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 		load: async (orgId, q) => {
 			const report = await getRecurringRevenueReport(q.startDate, q.endDate, orgId);
 			return {
-				rows: report.plans.map(recurringPlanRow),
+				rows: report.plans.map(recurringPlanRow(q.tz)),
 				summary: {
 					mrr: report.mrr,
 					arr: report.arr,
@@ -755,27 +755,27 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 	"revenue-line-items": {
 		load: async (orgId, q) => {
 			const { rows, truncated } = await getRevenueLineItemsReport(q.startDate, q.endDate, orgId);
-			return { rows: rows.map(revenueLineItemRow), summary: { truncated } };
+			return { rows: rows.map(revenueLineItemRow(q.tz)), summary: { truncated } };
 		},
 		loadPage: async (orgId, q, params) =>
 			mapPage(
 				await getRevenueLineItemsReportPage(q.startDate, q.endDate, orgId, params),
-				revenueLineItemRow,
+				revenueLineItemRow(q.tz),
 			),
 		searchKeys: searchKeysOf(REVENUE_LINE_ITEM_SQL_COLUMNS),
 	},
 	projects: {
 		load: async (orgId, q) => ({
-			rows: (await getProjectsReport(q.startDate, q.endDate, orgId)).map(projectRow)
+			rows: (await getProjectsReport(q.startDate, q.endDate, orgId)).map(projectRow(q.tz))
 		}),
-		loadPage: async (orgId, q, params) => 
-			mapPage(await getProjectsReportPage(q.startDate, q.endDate, orgId, params), projectRow),
+		loadPage: async (orgId, q, params) =>
+			mapPage(await getProjectsReportPage(q.startDate, q.endDate, orgId, params), projectRow(q.tz)),
 		searchKeys: searchKeysOf(PROJECTS_SQL_COLUMNS),
 	},
 	"cogs-by-job": {
 		load: async (orgId, q) => {
 			const { rows, truncated, trend } = await getCogsByJobReport(q.startDate, q.endDate, orgId);
-			return { rows: rows.map(cogsByJobRow), summary: { truncated, trend } };
+			return { rows: rows.map(cogsByJobRow(q.tz)), summary: { truncated, trend } };
 		},
 		filteredSummary: (rows) => ({
 			totalCogs: round2(rows.reduce((s, r) => s + num(r.totalCogs), 0)),
@@ -786,7 +786,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 	"cogs-by-item": { 
 		load: async (orgId, q) => {
 			const { rows, truncated, trend } = await getCogsByItemReport(q.startDate, q.endDate, orgId);
-			return { rows: rows.map(cogsByItemRow), summary: { truncated, trend } };
+			return { rows: rows.map(cogsByItemRow(q.tz)), summary: { truncated, trend } };
 		},
 		filteredSummary: (rows) => ({
 			totalCogs: round2(rows.reduce((s, r) => s + num(r.totalCogs), 0)),

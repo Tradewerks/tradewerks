@@ -97,7 +97,7 @@ export async function computeConsumptionCosts(
 			WHERE sm.organization_id = ${orgId}
 				AND (${CONSUMPTION_MOVEMENT_PREDICATE})
 				AND sm.created_at >= COALESCE(${startDate ?? null}, '-infinity'::timestamptz)
-				AND sm.created_at <  COALESCE(${endDate ?? null},   'infinity'::timestamptz)
+				AND sm.created_at <= COALESCE(${endDate ?? null},   'infinity'::timestamptz)
 		),
 		relevant_items AS (
 			SELECT DISTINCT "inventoryItemId" FROM consumption_events

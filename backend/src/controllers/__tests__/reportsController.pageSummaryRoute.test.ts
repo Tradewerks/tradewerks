@@ -3,6 +3,8 @@ import type { Request, Response, NextFunction } from "express";
 
 // ── Mocks (must be before any import that resolves to them) ───────────────────
 
+vi.mock("../../lib/reports/reportTime.js", async (o) => ({ ...(await o<object>()), orgTimezone: async () => "UTC" }));
+
 vi.mock("../../db.js", () => {
 	const $extends = vi.fn();
 	const mockDb = { $extends, $queryRaw: vi.fn() };

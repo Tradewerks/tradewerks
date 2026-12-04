@@ -78,6 +78,7 @@ describe("aggregateFieldAdded", () => {
 		const { rows } = aggregateFieldAdded(
 			[{ total: 120, reconciled_by_tech_id: "t2", visit: visit("j1", "2026-08-03T10:00:00Z", ["t1", "t2"]) }],
 			names,
+			"UTC",
 		);
 		expect(rows).toEqual([
 			{ techId: "t2", techName: "Bob", itemCount: 1, jobCount: 1, fieldAddedRevenue: 120, avgPerItem: 120 },
@@ -88,6 +89,7 @@ describe("aggregateFieldAdded", () => {
 		const { rows } = aggregateFieldAdded(
 			[{ total: 100, reconciled_by_tech_id: null, visit: visit("j1", "2026-08-03T10:00:00Z", ["t1", "t2"]) }],
 			names,
+			"UTC",
 		);
 		const byTech = Object.fromEntries(rows.map((r) => [r.techId, r]));
 		expect(byTech.t1.fieldAddedRevenue).toBe(50);
@@ -102,6 +104,7 @@ describe("aggregateFieldAdded", () => {
 		const { rows } = aggregateFieldAdded(
 			[{ total: 40, reconciled_by_tech_id: null, visit: visit("j1", "2026-08-03T10:00:00Z", []) }],
 			names,
+			"UTC",
 		);
 		expect(rows).toHaveLength(1);
 		expect(rows[0].techName).toBe("Unassigned");
@@ -116,6 +119,7 @@ describe("aggregateFieldAdded", () => {
 				{ total: 200, reconciled_by_tech_id: "t2", visit: visit("j2", "2026-08-11T10:00:00Z", ["t2"]) },
 			],
 			names,
+			"UTC",
 		);
 		expect(rows.map((r) => r.techId)).toEqual(["t2", "t1"]);
 		expect(rows[1].jobCount).toBe(1);
@@ -139,6 +143,7 @@ describe("aggregateFieldAdded", () => {
 		const { rows } = aggregateFieldAdded(
 			[{ total: 10, reconciled_by_tech_id: "ghost", visit: visit("j1", "2026-08-03T10:00:00Z", []) }],
 			names,
+			"UTC",
 		);
 		expect(rows[0]).toMatchObject({ techId: "ghost", techName: "Unknown", fieldAddedRevenue: 10 });
 	});

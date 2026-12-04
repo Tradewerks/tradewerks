@@ -16,6 +16,7 @@
 import { REPORT_MODULE, ownerModuleOn } from "../../lib/entitlements/ownership.js";
 import { z } from "zod";
 import { getReportDefinition, REPORT_DEFINITIONS } from "../../lib/reports/reportRegistry.js";
+import { orgDayBound, orgTimezone } from "../../lib/reports/reportTime.js";
 import { defineTool } from "../registry.js";
 import { AgentErrorCodes, AgentToolError } from "../types.js";
 
@@ -103,9 +104,11 @@ export const runReport = defineTool({
 			);
 		}
 
+		const tz = await orgTimezone(ctx.organizationId);
 		const { rows, summary } = await definition.load(ctx.organizationId, {
-			startDate: input.start_date,
-			endDate: input.end_date,
+			tz,
+			startDate: orgDayBound(input.start_date, "start", tz),
+			endDate: orgDayBound(input.end_date, "end", tz),
 			includeInactive: input.include_inactive,
 			lookbackDays: input.lookback_days,
 		});

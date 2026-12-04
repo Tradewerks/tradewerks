@@ -39,6 +39,7 @@ import { exportReportSchema, exportServerSchema } from '../lib/validate/reportEx
 import { parsePaginateQuery } from "../lib/validate/reportQuery.js";
 import { filterRows, slicePage, type ReportRow } from "../lib/reports/filterEngine.js";
 import { getReportDefinition, type ReportQuery } from "../lib/reports/reportRegistry.js";
+import { orgDayBound, orgTimezone } from "../lib/reports/reportTime.js";
 import * as savedReports from "../controllers/savedReportsController.js";
 import { db } from "../db.js";
 import { getUserContext } from "../lib/context.js";
@@ -47,11 +48,12 @@ const router = Router();
 
 // Runs a registered report, applies the shared filter/sort engine over the full
 // result set, and returns just the requested page plus a full-set/filtered summary.
-const buildReportQuery = (q: Record<string, unknown>): ReportQuery => {
+const buildReportQuery = (q: Record<string, unknown>, tz: string): ReportQuery => {
 	const lookback = typeof q.lookbackDays === "string" ? Number(q.lookbackDays) : NaN;
 	return {
-		startDate: typeof q.startDate === "string" ? q.startDate : undefined,
-		endDate: typeof q.endDate === "string" ? q.endDate : undefined,
+		tz,
+		startDate: orgDayBound(typeof q.startDate === "string" ? q.startDate : undefined, "start", tz),
+		endDate: orgDayBound(typeof q.endDate === "string" ? q.endDate : undefined, "end", tz),
 		includeInactive: q.include_inactive === "true" ? true : undefined,
 		lookbackDays: Number.isFinite(lookback) && lookback > 0 ? lookback : undefined,
 		paymentStatus: q.paymentStatus === "open" || q.paymentStatus === "paid" ? q.paymentStatus : undefined,
@@ -60,13 +62,19 @@ const buildReportQuery = (q: Record<string, unknown>): ReportQuery => {
 	};
 };
 
+// Same bare-date widening for the hand-written reports.
+const orgRange = async <T extends string | undefined>(orgId: string, s: T, e: T): Promise<[T, T]> => {
+	const tz = await orgTimezone(orgId);
+	return [orgDayBound(s, "start", tz), orgDayBound(e, "end", tz)];
+};
+
 const handlePaginatedReport = async (
 	reportKey: string,
 	orgId: string,
 	reqQuery: Record<string, unknown>,
 ) => {
 	const def = getReportDefinition(reportKey)!;
-	const query = buildReportQuery(reqQuery);
+	const query = buildReportQuery(reqQuery, await orgTimezone(orgId));
 	const params = parsePaginateQuery(reqQuery);
 
 	// Fast path: push filter/sort/pagination into SQL (id-prefilter). Returns null
@@ -185,7 +193,7 @@ router.get("/overview", requirePermission("view_reports"), async (req, res, next
 				);
 		}
 
-		const overview = await getOverviewMetrics(startDate, endDate, orgId);
+		const overview = await getOverviewMetrics(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(overview));
 	} catch (err) {
 		next(err);
@@ -228,7 +236,7 @@ router.get("/revenue-by-job-type", requirePermission("view_reports"), async (req
 				);
 		}
 
-		const revenueByJobType = await getRevenueByJobType(startDate, endDate, orgId);
+		const revenueByJobType = await getRevenueByJobType(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(revenueByJobType));
 	} catch (err) {
 		next(err);
@@ -254,7 +262,7 @@ router.get("/leads-by-source", requirePermission("view_reports"), async (req, re
 				);
 		}
 
-		const leadsBySource = await getLeadsBySource(startDate, endDate, orgId);
+		const leadsBySource = await getLeadsBySource(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(leadsBySource));
 	} catch (err) {
 		next(err);
@@ -300,7 +308,7 @@ router.get("/quote-pipeline", requireModule("quotes"), requirePermission("view_r
 				);
 		}
 
-		const quotePipeline = await getQuotePipeline(startDate, endDate, orgId);
+		const quotePipeline = await getQuotePipeline(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(quotePipeline));
 	} catch (err) {
 		next(err);
@@ -326,7 +334,7 @@ router.get("/arrival-performance", requirePermission("view_reports"), async (req
 				);
 		}
 
-		const data = await getArrivalPerformance(startDate, endDate, orgId);
+		const data = await getArrivalPerformance(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(data));
 	} catch (err) {
 		next(err);
@@ -340,7 +348,7 @@ router.get("/mileage", requirePermission("view_reports"), async (req, res, next)
 			startDate?: string;
 			endDate?: string;
 		};
-		const data = await getMileageReport(startDate, endDate, orgId);
+		const data = await getMileageReport(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(data));
 	} catch (err) {
 		next(err);
@@ -368,7 +376,7 @@ router.get("/timesheets", requirePermission("view_reports"), async (req, res, ne
 			startDate?: string;
 			endDate?: string;
 		};
-		const data = await getTimesheetReport(startDate, endDate, orgId);
+		const data = await getTimesheetReport(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(data));
 	} catch (err) {
 		next(err);
@@ -565,7 +573,7 @@ router.get("/technician-scorecard", requireModule("advanced_reporting"), require
 			startDate?: string;
 			endDate?: string;
 		};
-		const data = await getTechnicianScorecard(startDate, endDate, orgId);
+		const data = await getTechnicianScorecard(...(await orgRange(orgId, startDate, endDate)), orgId);
 		res.json(createSuccessResponse(data));
 	} catch (err) {
 		next(err);
@@ -753,9 +761,11 @@ router.post("/export/server", requirePermission("view_reports"), requirePermissi
 					),
 				);
 		}
+		const tz = await orgTimezone(orgId);
 		const { rows } = await def.load(orgId, {
-			startDate: rest.startDate,
-			endDate: rest.endDate,
+			tz,
+			startDate: orgDayBound(rest.startDate, "start", tz),
+			endDate: orgDayBound(rest.endDate, "end", tz),
 			includeInactive: rest.includeInactive,
 			lookbackDays: rest.lookbackDays,
 			paymentStatus: rest.paymentStatus,
@@ -963,7 +973,7 @@ router.get("/cogs-by-item", requireModule("advanced_reporting"), requirePermissi
 })
 
 // A bound is either a full ISO instant (what the frontend sends) or a bare
-// YYYY-MM-DD, which the controller widens to that UTC day.
+// YYYY-MM-DD, which orgDayBound widens to that day on the org's calendar.
 const reportDateParam = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
 const GROUPINGS = [...new Set(Object.values(BREAKDOWNS).flat())] as [string, ...string[]];
 const pageSummaryQuerySchema = z.object({
@@ -998,7 +1008,14 @@ router.get("/page-summary", requirePermission("view_reports"), async (req, res, 
 				);
 		}
 
-		const result = await getPageSummary(orgId, page, startDate, endDate, groupBy);
+		const tz = await orgTimezone(orgId);
+		const result = await getPageSummary(
+			orgId,
+			page,
+			orgDayBound(startDate, "start", tz),
+			orgDayBound(endDate, "end", tz),
+			groupBy,
+		);
 
 		res.json(createSuccessResponse(result));
 	} catch (err) {

@@ -4,6 +4,8 @@ import { REPORT_DEFINITIONS } from "../../lib/reports/reportRegistry.js";
 import { computeConsumptionCosts, type ConsumptionCostRow } from "../../lib/reports/costing.js";
 import { db } from "../../db.js";
 
+vi.mock("../../lib/reports/reportTime.js", async (o) => ({ ...(await o<object>()), orgTimezone: async () => "UTC" }));
+
 vi.mock("../../db.js", () => {
 	const $extends = vi.fn();
 	const mockDb = {
@@ -79,9 +81,10 @@ describe("getCogsByJobReport", () => {
 
 		await getCogsByJobReport("2026-08-01", "2026-08-31", ORG);
 
+		// A bare end date includes the whole day, like every other report.
 		expect(mockComputeConsumptionCosts).toHaveBeenCalledWith(ORG, {
-			startDate: new Date("2026-08-01"),
-			endDate: new Date("2026-08-31"),
+			startDate: new Date("2026-08-01T00:00:00.000Z"),
+			endDate: new Date("2026-08-31T23:59:59.999Z"),
 		});
 	});
 
@@ -212,8 +215,8 @@ describe("getCogsByItemReport", () => {
 		await getCogsByItemReport("2026-08-01", "2026-08-31", ORG);
 
 		expect(mockComputeConsumptionCosts).toHaveBeenCalledWith(ORG, {
-			startDate: new Date("2026-08-01"),
-			endDate: new Date("2026-08-31"),
+			startDate: new Date("2026-08-01T00:00:00.000Z"),
+			endDate: new Date("2026-08-31T23:59:59.999Z"),
 		});
 	});
 

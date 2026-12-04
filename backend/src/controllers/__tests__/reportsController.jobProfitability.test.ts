@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { getJobProfitabilityReport, discountNetFactor, NO_MATERIALS } from "../reportsController.js";
+
+vi.mock("../../lib/reports/reportTime.js", async (o) => ({ ...(await o<object>()), orgTimezone: async () => "UTC" }));
 import {
 	computeConsumptionCosts,
 	computeJobDirectCosts,
