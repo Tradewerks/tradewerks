@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { getTaxLiabilityReport } from "../reportsController.js";
+import { REPORT_DEFINITIONS } from "../../lib/reports/reportRegistry.js";
 import { db } from "../../db.js";
 
 vi.mock("../../db.js", () => {
@@ -94,5 +95,23 @@ describe("getTaxLiabilityReport — per-rate split", () => {
 		]);
 		const rows = await getTaxLiabilityReport(undefined, undefined, "org-1");
 		expect(byRate(rows)).toEqual({ "st:0.05": 0.5, "co:0.005": 0.05 });
+	});
+});
+
+describe("tax-liability footer", () => {
+	it("counts a stacked-rate invoice's base and the invoice once, not once per rate", async () => {
+		const a = invoice("jurisdiction_half_up", 55);
+		a.id = "inv-a";
+		const b = invoice("jurisdiction_half_up", 55);
+		b.id = "inv-b";
+		mockDb.invoice.findMany.mockResolvedValue([a, b]);
+		const def = REPORT_DEFINITIONS["tax-liability"];
+		const { rows } = await def.load("org-1", {} as never);
+		expect(rows).toHaveLength(2);
+		expect(def.filteredSummary!(rows)).toEqual({
+			taxableBase: 19.98,
+			taxCollected: 1.1,
+			invoiceCount: 2,
+		});
 	});
 });

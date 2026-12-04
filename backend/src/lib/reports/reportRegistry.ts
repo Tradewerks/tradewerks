@@ -300,6 +300,7 @@ const taxRow = (r: TaxRaw): ReportRow => ({
 	taxableBase: r.taxableBase,
 	taxCollected: r.taxCollected,
 	invoiceCount: r.invoiceCount,
+	_baseParts: r.baseParts,
 });
 
 // Shaped here rather than on the page because this report is paginated,
@@ -635,11 +636,19 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 		load: async (orgId, q) => ({
 			rows: (await getTaxLiabilityReport(q.startDate, q.endDate, orgId)).map(taxRow),
 		}),
-		filteredSummary: (rows) => ({
-			taxableBase: round2(rows.reduce((s, r) => s + num(r.taxableBase), 0)),
-			taxCollected: round2(rows.reduce((s, r) => s + num(r.taxCollected), 0)),
-			invoiceCount: rows.reduce((s, r) => s + num(r.invoiceCount), 0),
-		}),
+		filteredSummary: (rows) => {
+			// Stacked rates (state + county) tax the same base, so count each invoice part once.
+			const parts: Record<string, number> = Object.assign(
+				{},
+				...rows.map((r) => r._baseParts as Record<string, number>),
+			);
+			const keys = Object.keys(parts);
+			return {
+				taxableBase: round2(keys.reduce((s, k) => s + parts[k], 0) / 100),
+				taxCollected: round2(rows.reduce((s, r) => s + num(r.taxCollected), 0)),
+				invoiceCount: new Set(keys.map((k) => k.split(":")[0])).size,
+			};
+		},
 	},
 	"reorder-forecast": {
 		load: async (orgId, q) => {

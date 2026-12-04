@@ -1760,6 +1760,8 @@ export interface TaxLiabilityRow {
 	taxableBase: number;
 	taxCollected: number;
 	invoiceCount: number;
+	// Base cents per "invoiceId" or "invoiceId:group": stacked rates share a base, so totals dedupe by key.
+	baseParts: Record<string, number>;
 }
 
 const UNCATEGORIZED_KEY = "__uncategorized__";
@@ -1803,6 +1805,7 @@ export const getTaxLiabilityReport = async (
 			taxableBaseCents: number;
 			taxCollectedCents: number;
 			invoiceIds: Set<string>;
+			baseParts: Record<string, number>;
 		}
 	>();
 
@@ -1814,12 +1817,14 @@ export const getTaxLiabilityReport = async (
 		taxableBaseCents: number,
 		taxCollectedCents: number,
 		invoiceId: string,
+		part: string = invoiceId,
 	) => {
 		const existing = acc.get(key);
 		if (existing) {
 			existing.taxableBaseCents += taxableBaseCents;
 			existing.taxCollectedCents += taxCollectedCents;
 			existing.invoiceIds.add(invoiceId);
+			existing.baseParts[part] = taxableBaseCents;
 		} else {
 			acc.set(key, {
 				jurisdiction,
@@ -1828,6 +1833,7 @@ export const getTaxLiabilityReport = async (
 				taxableBaseCents,
 				taxCollectedCents,
 				invoiceIds: new Set([invoiceId]),
+				baseParts: { [part]: taxableBaseCents },
 			});
 		}
 	};
@@ -1882,7 +1888,7 @@ export const getTaxLiabilityReport = async (
 		}
 
 		const halfUp = roundingFor(snapshot) === "jurisdiction_half_up";
-		for (const group of snapshot.groups) {
+		for (const [gi, group] of snapshot.groups.entries()) {
 			const taxableCents = group.taxable_amount_cents;
 			// A half-up group was taxed one rate at a time on this same base, so recomputing
 			// each rate reproduces the stored split exactly and leaves no remainder.
@@ -1906,6 +1912,7 @@ export const getTaxLiabilityReport = async (
 					taxableCents,
 					rateTaxCents,
 					invoice.id,
+					`${invoice.id}:${gi}`,
 				);
 			});
 		}
@@ -1921,6 +1928,7 @@ export const getTaxLiabilityReport = async (
 			taxableBase: centsToDollars(v.taxableBaseCents),
 			taxCollected: centsToDollars(v.taxCollectedCents),
 			invoiceCount: v.invoiceIds.size,
+			baseParts: v.baseParts,
 		}))
 		.sort((a, b) => b.taxCollected - a.taxCollected);
 };
