@@ -21,6 +21,7 @@ import ReceiptLightbox from "../../fieldPurchases/ReceiptLightbox";
 import { FOCUS_RING } from "../../fieldPurchases/fieldPurchaseFormat";
 import type { FieldPurchase } from "../../../types/fieldPurchases";
 import { sheetCopy } from "./sheetCopy";
+import { ocrFailure } from "./ocrFailure";
 
 interface Props {
 	purchase: FieldPurchase;
@@ -58,7 +59,15 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 	const readState = useOcrReadState(purchase);
 	const reading = readState === "reading";
 	const readStalled = readState === "stalled";
-	const readFailed = purchase.ocr_status === "failed" || readStalled;
+	const failure =
+		purchase.ocr_status === "failed" || readStalled
+			? ocrFailure(purchase.ocr_error_code ?? null, readStalled)
+			: null;
+	const busy = reading && purchase.ocr_error_code === "provider_busy";
+	// Rows skipped before codes existed carry only the used-up message.
+	const usedUp =
+		purchase.ocr_error_code === "scans_used_up" ||
+		(purchase.ocr_error_code == null && !!purchase.ocr_error);
 
 	async function onRetryOcr() {
 		try {
@@ -91,7 +100,11 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 						) : (
 							<MapPinOff aria-hidden size={12} />
 						)}
-						{t(hasGeo ? "capture.locationRecorded" : "capture.noLocation")}
+						{t(
+							hasGeo
+								? "capture.locationRecorded"
+								: "capture.noLocation"
+						)}
 					</span>
 				)}
 			</div>
@@ -114,13 +127,16 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 							className="h-40 w-full object-cover object-top"
 						/>
 						<span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md bg-overlay px-2 py-1 text-xs font-medium text-text-primary">
-							<Maximize2 aria-hidden size={12} /> {t("capture.view")}
+							<Maximize2 aria-hidden size={12} />{" "}
+							{t("capture.view")}
 						</span>
 					</button>
 					{viewing && (
 						<ReceiptLightbox
 							url={shown}
-							label={t("capture.photoLabel", { title: copy.receiptTitle })}
+							label={t("capture.photoLabel", {
+								title: copy.receiptTitle,
+							})}
 							rotation={rotation}
 							onRotate={() =>
 								setRotation((r) => (r + 90) % 360)
@@ -144,7 +160,9 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 							size={12}
 							className="animate-spin"
 						/>{" "}
-						{t("capture.reading", { noun })}
+						{busy
+							? t("capture.reason.busy")
+							: t("capture.reading", { noun })}
 					</p>
 				)}
 				{hasReceipt &&
@@ -152,39 +170,52 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 					purchase.ocr_line_count != null && (
 						<p className="mb-3 inline-flex items-center gap-1.5 text-xs text-text-muted">
 							<ScanLine aria-hidden size={12} />{" "}
-							{t("capture.readCount", { count: purchase.ocr_line_count })}
+							{t("capture.readCount", {
+								count: purchase.ocr_line_count,
+							})}
 						</p>
 					)}
-				{hasReceipt && purchase.ocr_status === "skipped" && purchase.ocr_error && (
+				{hasReceipt && purchase.ocr_status === "skipped" && usedUp && (
 					<p className="mb-3 flex items-start gap-1.5 text-xs text-text-secondary">
-						<ScanLine aria-hidden size={12} className="mt-0.5 shrink-0" />
-						{purchase.ocr_error}
+						<ScanLine
+							aria-hidden
+							size={12}
+							className="mt-0.5 shrink-0"
+						/>
+						{t("capture.reason.scansUsedUp")}
 					</p>
 				)}
-				{hasReceipt && readFailed && editable && (
+				{hasReceipt && failure && editable && (
 					<div className="mb-3 flex items-center justify-between gap-2 rounded-md bg-warning-bg px-2.5 py-2">
 						<p className="text-xs text-warning-text">
-							{readStalled
-								? t("capture.stalled", { noun })
-								: t("capture.failed", { noun })}
+							{t(failure.key, {
+								noun,
+								Noun:
+									noun
+										.charAt(0)
+										.toUpperCase() +
+									noun.slice(1),
+							})}
 						</p>
-						<button
-							type="button"
-							disabled={retryOcr.isPending}
-							onClick={() => void onRetryOcr()}
-							className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-warning-text underline-offset-2 hover:underline disabled:opacity-40"
-						>
-							<RefreshCw
-								aria-hidden
-								size={12}
-								className={
-									retryOcr.isPending
-										? "animate-spin"
-										: ""
-								}
-							/>{" "}
-							{t("common.retry")}
-						</button>
+						{failure.retry && (
+							<button
+								type="button"
+								disabled={retryOcr.isPending}
+								onClick={() => void onRetryOcr()}
+								className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-warning-text underline-offset-2 hover:underline disabled:opacity-40"
+							>
+								<RefreshCw
+									aria-hidden
+									size={12}
+									className={
+										retryOcr.isPending
+											? "animate-spin"
+											: ""
+									}
+								/>{" "}
+								{t("common.retry")}
+							</button>
+						)}
 					</div>
 				)}
 			</div>
@@ -201,9 +232,15 @@ export default function ReceiptCaptureCard({ purchase, editable }: Props) {
 					</button>
 					{scanning && (
 						<ReceiptScanner
-							title={hasReceipt ? replaceLabel : copy.photograph}
+							title={
+								hasReceipt
+									? replaceLabel
+									: copy.photograph
+							}
 							confirmLabel={
-								hasReceipt ? replaceLabel : t("purchase.usePhoto")
+								hasReceipt
+									? replaceLabel
+									: t("purchase.usePhoto")
 							}
 							onAccept={onAccept}
 							onClose={() => setScanning(false)}

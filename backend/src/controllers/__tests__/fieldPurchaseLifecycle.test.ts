@@ -50,6 +50,7 @@ vi.mock("../../db.js", () => {
 			findFirst: vi.fn(),
 			findMany: vi.fn(),
 			update: vi.fn(),
+			updateMany: vi.fn(),
 			delete: vi.fn(),
 			create: vi.fn(),
 		},
@@ -145,8 +146,10 @@ vi.mock("../../services/catalogCodeMatch.js", () => ({
 }));
 
 const mockConsume = vi.fn();
+const mockRelease = vi.fn();
 vi.mock("../../lib/entitlements/quota.js", () => ({
 	consumeQuota: (...args: unknown[]) => mockConsume(...args),
+	releaseQuota: (...args: unknown[]) => mockRelease(...args),
 }));
 
 const ORG = "org-1";
@@ -749,6 +752,33 @@ describe("receipt upload", () => {
 		expect(mockConsume).not.toHaveBeenCalled();
 	});
 
+	// A retry of the same bytes after a failed read: the read already happened and was
+	// billed. Re-reading would charge again and wipe the reason the tech never saw.
+	it("does not re-extract, re-charge or clear the reason for the same image after a failed read", async () => {
+		const hash = createHash("sha256").update(file.buffer).digest("hex");
+		mockProvider.mockReturnValue({ name: "textract", extract: mockExtract });
+		mockDb.field_purchase.findFirst
+			.mockResolvedValueOnce(
+				purchase({
+					receipt_image_hash: hash,
+					ocr_status: "failed",
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				}) as any,
+			)
+			.mockResolvedValueOnce(null);
+
+		const res = await uploadReceipt(ORG, PURCHASE, file, {}, { techId: TECH });
+
+		expect(res.err).toBeUndefined();
+		expect(mockConsume).not.toHaveBeenCalled();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(mockExtract).not.toHaveBeenCalled();
+		const data = tx.field_purchase.update.mock.calls[0][0].data;
+		expect(data.ocr_status).toBe("failed");
+		expect(data).not.toHaveProperty("ocr_error");
+		expect(data).not.toHaveProperty("ocr_error_code");
+	});
+
 	describe("receipt scan meter", () => {
 		const loadFresh = () =>
 			mockDb.field_purchase.findFirst
@@ -764,6 +794,7 @@ describe("receipt upload", () => {
 			expect(res.err).toBeUndefined();
 			expect(mockConsume).toHaveBeenCalledWith(ORG, "receipt_scans_month");
 			expect(tx.field_purchase.update.mock.calls[0][0].data.ocr_status).toBe("pending");
+			expect(tx.field_purchase.update.mock.calls[0][0].data.ocr_error_code).toBeNull();
 		});
 
 		it("keeps the receipt but skips the read once the month's scans are used up", async () => {
@@ -775,11 +806,22 @@ describe("receipt upload", () => {
 			const data = tx.field_purchase.update.mock.calls[0][0].data;
 			expect(data.receipt_image_url).toBe("https://bucket/receipts/r.jpg");
 			expect(data.ocr_status).toBe("skipped");
+			expect(data.ocr_error_code).toBe("scans_used_up");
 			expect(data.ocr_error).toBe(
 				"This month's receipt scans are used up. Enter the lines by hand; scanning resumes on the 1st (UTC).",
 			);
 			await new Promise((r) => setTimeout(r, 0));
 			expect(mockExtract).not.toHaveBeenCalled();
+		});
+
+		it("gives the scan back when saving the upload fails after the charge", async () => {
+			mockProvider.mockReturnValue({ name: "textract", extract: mockExtract });
+			mockDb.$transaction.mockRejectedValueOnce(new Error("db down"));
+			loadFresh();
+			const res = await uploadReceipt(ORG, PURCHASE, file, {}, { techId: TECH });
+			expect(res.err).toBeTruthy();
+			expect(mockConsume).toHaveBeenCalledWith(ORG, "receipt_scans_month");
+			expect(mockRelease).toHaveBeenCalledWith(ORG, "receipt_scans_month");
 		});
 
 		it("charges nothing when no reader is configured", async () => {
@@ -1641,6 +1683,7 @@ describe("runReceiptOcr", () => {
 		const data = mockDb.field_purchase.update.mock.calls[0][0].data;
 		expect(data.ocr_status).toBe("failed");
 		expect(data.ocr_error).toMatch(/too large/i);
+		expect(data.ocr_error_code).toBe("too_large");
 	});
 
 	it("writes the extracted lines and header onto an untouched purchase", async () => {
@@ -1852,6 +1895,27 @@ describe("runReceiptOcr", () => {
 	 * working" forever - it polls every 3s and the retry button is gated on
 	 * `failed`, so there was no way out of it.
 	 */
+	it("clears the failure code when a read lands", async () => {
+		withProvider();
+		currentPurchase();
+		await runReceiptOcr(ORG, PURCHASE, { buffer: Buffer.from("x"), mimetype: "image/jpeg", filename: "r.jpg" });
+		const data = tx.field_purchase.update.mock.calls
+			.map((c: [{ data: Record<string, unknown> }]) => c[0].data)
+			.find((d: Record<string, unknown>) => d.ocr_status === "succeeded");
+		expect(data).toBeDefined();
+		expect(data.ocr_error_code).toBeNull();
+	});
+
+	it("codes a read that finishes after the sheet left the technician as moved_on", async () => {
+		withProvider();
+		currentPurchase({ status: "submitted" });
+		await runReceiptOcr(ORG, PURCHASE, { buffer: Buffer.from("x"), mimetype: "image/jpeg", filename: "r.jpg" });
+		expect(tx.field_purchase.update.mock.calls[0][0].data).toMatchObject({
+			ocr_status: "failed",
+			ocr_error_code: "moved_on",
+		});
+	});
+
 	it("stamps a failure when applying the extraction throws, not just reading it", async () => {
 		withProvider();
 		currentPurchase();
@@ -1865,6 +1929,7 @@ describe("runReceiptOcr", () => {
 				data: expect.objectContaining({
 					ocr_status: "failed",
 					ocr_error: "deadlock detected",
+					ocr_error_code: "apply_failed",
 				}),
 			}),
 		);
@@ -1879,7 +1944,11 @@ describe("runReceiptOcr", () => {
 
 		expect(mockDb.field_purchase.update).toHaveBeenCalledWith(
 			expect.objectContaining({
-				data: expect.objectContaining({ ocr_status: "failed", ocr_error: "provider 503" }),
+				data: expect.objectContaining({
+					ocr_status: "failed",
+					ocr_error: "provider 503",
+					ocr_error_code: "unreadable",
+				}),
 			}),
 		);
 	});
@@ -2294,6 +2363,15 @@ describe("retryOcr", () => {
 		);
 		expect(mockDb.field_purchase.update).not.toHaveBeenCalled();
 		expect(mockExtract).not.toHaveBeenCalled();
+	});
+
+	it("gives the scan back when marking the re-read fails after the charge", async () => {
+		mockProvider.mockReturnValue({ name: "fixture", extract: mockExtract });
+		mockGetBuffer.mockResolvedValue({ buffer: Buffer.from("x"), contentType: "image/jpeg" });
+		mockDb.field_purchase.update.mockRejectedValueOnce(new Error("db down"));
+		const res = await retryOcr(ORG, PURCHASE, { techId: TECH } as never);
+		expect(res.err).toBeTruthy();
+		expect(mockRelease).toHaveBeenCalledWith(ORG, "receipt_scans_month");
 	});
 
 	it("reports a storage failure as a message rather than throwing a 500", async () => {
@@ -3404,6 +3482,7 @@ describe("OCR field flags and reviews", () => {
 		await retryOcr(ORG, PURCHASE, { techId: TECH } as never);
 		expect(mockDb.field_purchase.update.mock.calls[0][0].data).toMatchObject({
 			ocr_status: "pending",
+			ocr_error_code: null,
 			ocr_field_review: {},
 			ocr_field_flags: Prisma.DbNull,
 		});
@@ -3730,23 +3809,67 @@ describe("OCR read reliability", () => {
 	it.each(["throttled", "timeout", "unavailable"] as const)(
 		"leaves a %s read pending for the sweeper rather than failing it",
 		async (kind) => {
-			mockExtract.mockRejectedValue(new OcrProviderError("busy", kind));
+			mockExtract.mockRejectedValue(new OcrProviderError("busy", kind, "provider_busy"));
+			mockDb.field_purchase.updateMany.mockResolvedValue({ count: 1 } as never);
 			await runReceiptOcr(ORG, PURCHASE, FILE, "hash-a");
 			expect(mockDb.field_purchase.update).not.toHaveBeenCalled();
+			// Still pending, so the sweeper re-runs it; the code tells the tech why it is slow.
+			expect(mockDb.field_purchase.updateMany).toHaveBeenCalledWith({
+				where: { id: PURCHASE, ocr_status: "pending", receipt_image_hash: "hash-a" },
+				data: { ocr_error_code: "provider_busy" },
+			});
 			expect(mockDb.$transaction).not.toHaveBeenCalled();
 			expect(mockOcrRead).toHaveBeenCalledWith("textract", kind);
 		},
 	);
 
 	it("fails a final provider error, as before", async () => {
-		mockExtract.mockRejectedValue(new OcrProviderError("would not accept", "final"));
+		mockExtract.mockRejectedValue(
+			new OcrProviderError("would not accept", "final", "unsupported_image"),
+		);
 		mockDb.field_purchase.update.mockResolvedValue({} as never);
 		await runReceiptOcr(ORG, PURCHASE, FILE, "hash-a");
 		expect(mockDb.field_purchase.update.mock.calls[0][0].data).toMatchObject({
 			ocr_status: "failed",
 			ocr_error: "would not accept",
+			ocr_error_code: "unsupported_image",
 		});
 		expect(mockOcrRead).toHaveBeenCalledWith("textract", "failed");
+	});
+
+	it("logs a failure stamp that could not be written, so a stuck read is explained", async () => {
+		const { log } = await import("../../services/appLogger.js");
+		mockExtract.mockRejectedValue(new Error("boom"));
+		mockDb.field_purchase.update.mockRejectedValue(new Error("connection lost"));
+		await runReceiptOcr(ORG, PURCHASE, FILE, "hash-a");
+		expect(log.error).toHaveBeenCalledWith(
+			expect.objectContaining({ purchaseId: PURCHASE }),
+			"receipt OCR failure could not be recorded",
+		);
+	});
+
+	it("stays quiet when the failure stamp finds the row already moved on", async () => {
+		const { log } = await import("../../services/appLogger.js");
+		mockExtract.mockRejectedValue(new Error("boom"));
+		mockDb.field_purchase.update.mockRejectedValue(
+			new Prisma.PrismaClientKnownRequestError("not found", { code: "P2025", clientVersion: "x" }),
+		);
+		await runReceiptOcr(ORG, PURCHASE, FILE, "hash-a");
+		expect(log.error).not.toHaveBeenCalledWith(
+			expect.anything(),
+			"receipt OCR failure could not be recorded",
+		);
+	});
+
+	it("logs a busy marker that could not be written", async () => {
+		const { log } = await import("../../services/appLogger.js");
+		mockExtract.mockRejectedValue(new OcrProviderError("busy", "throttled", "provider_busy"));
+		mockDb.field_purchase.updateMany.mockRejectedValue(new Error("connection lost"));
+		await runReceiptOcr(ORG, PURCHASE, FILE, "hash-a");
+		expect(log.warn).toHaveBeenCalledWith(
+			expect.objectContaining({ purchaseId: PURCHASE }),
+			"receipt OCR busy marker could not be written",
+		);
 	});
 
 	it("treats an unclassified throw as final", async () => {

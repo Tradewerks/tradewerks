@@ -105,11 +105,28 @@ export const OCR_STALE_MS = OCR_TIMEOUT_MS + 100_000;
  */
 export type OcrFailureKind = "throttled" | "timeout" | "unavailable" | "final";
 
-/** `message` reaches the technician verbatim through `ocr_error`. */
+/**
+ * Why a read did not land, stored as `ocr_error_code` beside the free-text `ocr_error`.
+ * The technician's copy is keyed on this, not on the message: the message is English
+ * and sometimes a provider's own wording.
+ */
+export type OcrErrorCode =
+	| "too_large"
+	| "unsupported_image"
+	| "not_configured"
+	| "unreadable"
+	| "provider_busy"
+	| "stalled"
+	| "apply_failed"
+	| "moved_on"
+	| "scans_used_up";
+
+/** `message` lands in `ocr_error` (dispatch + logs); `code` drives the technician's copy. */
 export class OcrProviderError extends Error {
 	constructor(
 		message: string,
 		readonly kind: OcrFailureKind,
+		readonly code: OcrErrorCode,
 	) {
 		super(message);
 		this.name = "OcrProviderError";

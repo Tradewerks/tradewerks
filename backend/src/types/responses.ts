@@ -72,6 +72,11 @@ export const ErrorCodes = {
 	QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
 	// Approving a field purchase with no supplier linked; the fix is the supplier picker.
 	SUPPLIER_REQUIRED: 'SUPPLIER_REQUIRED',
+	// Receipt refusals a technician meets; their own codes so the client can translate them.
+	RECEIPT_DUPLICATE: 'RECEIPT_DUPLICATE',
+	OCR_STILL_READING: 'OCR_STILL_READING',
+	OCR_READ_STALLED: 'OCR_READ_STALLED',
+	OCR_RETRY_FAILED: 'OCR_RETRY_FAILED',
 	REQUEST_OPEN: 'REQUEST_OPEN',
 	REQUEST_CLOSED: 'REQUEST_CLOSED',
 	// Its own code so the register page shows "paused" rather than a generic failure.

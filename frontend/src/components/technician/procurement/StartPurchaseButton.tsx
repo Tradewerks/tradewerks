@@ -12,7 +12,7 @@ import { useDialogA11y } from "../../../hooks/useDialogA11y";
 import { useMyJobsQuery } from "../../../hooks/useJobs";
 import { usePermission } from "../../../hooks/usePermission";
 import { errorMessage } from "../../../util/util";
-import { captureFrom } from "./receiptCapture";
+import { prepareCapture, type ReceiptCapture } from "./receiptCapture";
 import ReceiptScanner from "./ReceiptScanner";
 import AskForAccessButton from "./AskForAccessButton";
 
@@ -58,6 +58,18 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 	// only for the job it was created for: the allocation is what bills, so a
 	// reused row would put this receipt on the previous job's customer.
 	const startedRef = useRef<{ id: string; jobId: string } | null>(null);
+	// Compression and the location fix for the held shot, begun when it was taken so
+	// that tapping a job waits on the network only.
+	const preparedRef = useRef<{ file: File; finish: () => Promise<ReceiptCapture> } | null>(
+		null
+	);
+
+	function prepared(file: File) {
+		if (preparedRef.current?.file !== file) {
+			preparedRef.current = { file, finish: prepareCapture(file) };
+		}
+		return preparedRef.current.finish;
+	}
 
 	const { data: authority, isLoading: authorityLoading } =
 		useMyPurchaseAuthority(canRequest);
@@ -72,7 +84,7 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 
 	/** Create, attach, open. The one path both entry points end on. */
 	async function attach(file: File, to: PurchaseJob) {
-		const capture = await captureFrom(file);
+		const capture = await prepared(file)();
 		const held = startedRef.current;
 		// The held row named another job, so it is not this receipt's row. Dropped
 		// and cleaned up rather than left behind: an empty draft shows on the
@@ -94,6 +106,8 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 			).id;
 		startedRef.current = { id, jobId: to.id };
 		await upload.mutateAsync({ id, capture });
+		// The photo landed, so the row is a real purchase now, not a draft to clean up.
+		startedRef.current = null;
 		navigate(`/technician/purchases/${id}${vehicleId ? `?vehicleId=${vehicleId}` : ""}`);
 	}
 
@@ -102,8 +116,20 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 	// back to the counter.
 	async function onAccept(file: File) {
 		if (job) return attach(file, job);
+		prepared(file);
 		setPending(file);
 		setScanning(false);
+	}
+
+	/**
+	 * Walking away after a failed upload: the row was created for a photo that never
+	 * landed. Fire and forget, like the job swap above; a delete that fails leaves the
+	 * draft on the technician's list, where they can discard it.
+	 */
+	function abandonDraft() {
+		const held = startedRef.current;
+		startedRef.current = null;
+		if (held) void remove.mutateAsync(held.id).catch(() => undefined);
 	}
 
 	async function onPickJob(jobId: string) {
@@ -167,7 +193,10 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 					title={t("purchase.photographReceipt")}
 					confirmLabel={job ? t("purchase.startPurchase") : t("purchase.usePhoto")}
 					onAccept={onAccept}
-					onClose={() => setScanning(false)}
+					onClose={() => {
+						setScanning(false);
+						abandonDraft();
+					}}
 				/>
 			)}
 
@@ -187,6 +216,7 @@ export default function StartPurchaseButton({ job, vehicleId, label, hint }: Pro
 					onCancel={() => {
 						setPending(null);
 						setFailure(null);
+						abandonDraft();
 					}}
 				/>
 			)}
@@ -233,7 +263,9 @@ function JobChooser({
 		>
 			<div className="max-h-[80vh] w-full overflow-y-auto rounded-t-2xl border-t border-border bg-canvas p-4">
 				<h2 className="text-sm font-semibold text-text-primary">{t("purchase.whichJob")}</h2>
-				<p className="mt-1 text-xs text-text-muted">{t("purchase.receiptSaved")}</p>
+				<p className="mt-1 text-xs text-text-muted" role="status">
+					{busy ? t("purchase.attaching") : t("purchase.receiptSaved")}
+				</p>
 
 				{failure && <p className="mt-2 text-xs text-warning-text">{failure}</p>}
 

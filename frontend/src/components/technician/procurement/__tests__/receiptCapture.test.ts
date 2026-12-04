@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { compress, grabFrame } from "../receiptCapture";
+import { compress, grabFrame, prepareCapture } from "../receiptCapture";
 
 const MB = 1024 * 1024;
 
@@ -136,5 +136,50 @@ describe("grabFrame", () => {
 		await expect(
 			grabFrame({ videoWidth: 0, videoHeight: 0 } as HTMLVideoElement, null)
 		).rejects.toThrow(/not ready/i);
+	});
+});
+
+describe("prepareCapture", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		Reflect.deleteProperty(navigator, "geolocation");
+	});
+
+	function mockGeolocation(answer: (cb: PositionCallback) => void) {
+		Object.defineProperty(navigator, "geolocation", {
+			configurable: true,
+			value: { getCurrentPosition: vi.fn((ok: PositionCallback) => answer(ok)) },
+		});
+	}
+
+	test("does not hold the upload for a location fix that never comes", async () => {
+		vi.useFakeTimers();
+		mockGeolocation(() => undefined);
+		const pdf = fileOfSize(64, "receipt.pdf", "application/pdf");
+		const finish = prepareCapture(pdf);
+		const done = finish();
+		await vi.advanceTimersByTimeAsync(1500);
+		const capture = await done;
+		expect(capture.file).toBe(pdf);
+		expect(capture.capture_lat).toBeUndefined();
+	});
+
+	test("stamps the shutter time, not the moment a job was picked", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-02T10:00:00Z"));
+		mockGeolocation((ok) =>
+			ok({
+				coords: { latitude: 1, longitude: 2, accuracy: 3 },
+			} as GeolocationPosition)
+		);
+		const finish = prepareCapture(fileOfSize(64, "receipt.pdf", "application/pdf"));
+		vi.setSystemTime(new Date("2026-12-02T10:00:30Z"));
+		const capture = await finish();
+		expect(capture.captured_at).toBe("2026-12-02T10:00:00.000Z");
+		expect(capture).toMatchObject({
+			capture_lat: 1,
+			capture_lng: 2,
+			capture_accuracy_m: 3,
+		});
 	});
 });

@@ -317,6 +317,7 @@
         "startPurchase": "Iniciar Compra en Campo",
         "usePhoto": "Usar Foto",
         "whichJob": "¿Para qué trabajo es esto?",
+        "attaching": "Guardando el recibo en este trabajo…",
         "receiptSaved": "El recibo está guardado. Esto es lo que carga el costo a la factura correcta.",
         "loadingJobs": "Cargando tus trabajos…",
         "jobsFailed": "No se pudieron cargar tus trabajos. Revisa tu señal — la foto está guardada, así que no hace falta volver a tomarla.",
@@ -1478,7 +1479,17 @@
         "captured": "Capturado",
         "zoomOut": "Alejar",
         "zoomIn": "Acercar",
-        "rotate": "Girar"
+        "rotate": "Girar",
+        "reason": {
+            "too_large": "Esta foto es demasiado grande para leerla. Tómala de nuevo o ingresa los artículos a mano.",
+            "unsupported_image": "No se puede leer el formato de esta foto. Tómala de nuevo con la cámara o ingresa los artículos a mano.",
+            "not_configured": "La lectura de recibos no está funcionando para tu empresa en este momento. Ingresa los artículos a mano y avisa a la oficina.",
+            "unreadable": "No se pudo distinguir {{noun}}. Inténtalo de nuevo, toma una foto plana y bien iluminada, o ingresa los artículos a mano.",
+            "stalled": "No se terminó de leer {{noun}}. Inténtalo de nuevo o ingresa los artículos a mano.",
+            "apply_failed": "Se leyó {{noun}}, pero no se pudo guardar. Inténtalo de nuevo.",
+            "busy": "El lector está ocupado; se sigue intentando. Puedes empezar a ingresar los artículos.",
+            "scansUsedUp": "Se agotaron los escaneos de recibos de tu empresa de este mes. Ingresa los artículos a mano — los escaneos se reanudan el día 1."
+        }
     },
     "lines": {
         "count_one": "{{count}} artículo · {{total}}",
@@ -1525,6 +1536,50 @@
         "short": "Los artículos más impuestos no suman los {{paid}} {{verb}} — faltan {{diff}}.",
         "over": "Los artículos más impuestos no suman los {{paid}} {{verb}} — sobran {{diff}}."
     },
+    "fpApi": {
+        "getMyAuthority": "No se pudo cargar tu autorización de compra",
+        "checkLimit": "No se pudo revisar tu límite",
+        "getPurchases": "No se pudieron cargar las compras",
+        "getPurchase": "No se pudo cargar la compra",
+        "getExtraction": "No se pudo cargar lo que se leyó del recibo",
+        "createPurchase": "No se pudo iniciar la compra",
+        "deletePurchase": "No se pudo borrar la compra",
+        "uploadReceipt": "No se pudo subir el recibo",
+        "requestPreauth": "No se pudo pedir la preaprobación",
+        "retryOcr": "No se pudo empezar a leer el recibo",
+        "submitPurchase": "No se pudo enviar la compra",
+        "requestGrant": "No se pudo enviar la solicitud",
+        "createRefund": "No se pudo iniciar el reembolso"
+    },
+    "fpRefusal": {
+        "noAuthority": "No tienes una autorización activa para compras en campo",
+        "alreadyHaveAuthority": "Ya tienes autorización para comprar",
+        "notFound": "No se encontró la compra",
+        "notYoursEdit": "Solo puedes editar tus propias compras",
+        "editLocked": "Esta compra ya no se puede editar",
+        "receiptRequired": "Se necesita una foto del recibo",
+        "noReceiptToRead": "Esta compra no tiene foto de recibo para leer",
+        "readerNotConfigured": "La lectura de recibos no está configurada — ingresa los artículos a mano",
+        "scansUsedUp": "Se agotaron los escaneos de recibos de este mes. Ingresa los artículos a mano; los escaneos se reanudan el día 1 (UTC).",
+        "preauthTooLate": "La preautorización solo se puede pedir antes de hacer la compra",
+        "refundNoPreauth": "Un reembolso no necesita preautorización — el dinero regresa",
+        "notYoursSubmit": "Solo puedes enviar tus propias compras",
+        "submitLocked": "Esta compra ya no se puede enviar",
+        "refundNotAttached": "Este reembolso no está vinculado a una compra",
+        "refundNeedsApproved": "Un reembolso solo se puede hacer sobre una compra aprobada",
+        "refundExceeds": "Este reembolso, junto con los otros de la misma compra, superaría su total",
+        "refundJobsOnly": "Un reembolso solo puede acreditar los trabajos de la compra original",
+        "lineRequired": "Se necesita al menos una línea del recibo",
+        "verifyLines": "Revisa cada línea antes de enviar (faltan {{count}})",
+        "checkFlagged": "Revisa los campos marcados del recibo antes de enviar",
+        "sayJob": "Indica para qué trabajo era cada línea (faltan {{count}})",
+        "overLimit": "Este monto supera tu límite — pide una preautorización primero",
+        "notYoursDelete": "Solo puedes borrar tus propias compras",
+        "notDraft": "Esta compra no es un borrador, así que no se puede borrar",
+        "refundOfRefund": "Un reembolso no se puede reembolsar",
+        "notYoursRefund": "Solo puedes reembolsar tus propias compras",
+        "invalid": "Algo en esta compra no es válido. Revísalo e inténtalo de nuevo."
+    },
     "errors": {
         "FORBIDDEN": "No tienes acceso a esto",
         "SERVER_ERROR": "Algo salió mal de nuestro lado. Inténtalo de nuevo.",
@@ -1532,7 +1587,11 @@
         "INVALID_TOKEN": "Tu sesión expiró. Vuelve a iniciar sesión.",
         "MODULE_DISABLED": "Tu empresa desactivó esta función",
         "MODULE_NOT_IN_PLAN": "Esta función no está en el plan de tu empresa",
-        "ENTITLEMENTS_UNAVAILABLE": "No se pudo revisar el plan de tu empresa. Inténtalo de nuevo."
+        "ENTITLEMENTS_UNAVAILABLE": "No se pudo revisar el plan de tu empresa. Inténtalo de nuevo.",
+        "RECEIPT_DUPLICATE": "Esta foto de recibo ya está en otra compra — no se puede usar dos veces.",
+        "OCR_STILL_READING": "Todavía se está leyendo el recibo — espera un momento y vuelve a intentarlo.",
+        "OCR_READ_STALLED": "No se terminó de leer el recibo — toca Intentar de nuevo debajo de la foto o ingresa los artículos a mano.",
+        "OCR_RETRY_FAILED": "No se pudo volver a leer el recibo — ingresa los artículos a mano."
     },
     "purchaseFlags": {
         "by": "(por {{name}})",

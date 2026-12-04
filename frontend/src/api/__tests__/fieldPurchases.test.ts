@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type MockInstance } from "vitest";
-import { submitPurchase } from "../fieldPurchases";
+import { AxiosError, AxiosHeaders } from "axios";
+import { retryOcr, submitPurchase } from "../fieldPurchases";
 import { api } from "../axiosClient";
+import i18n from "../../i18n";
 
 vi.mock("../axiosClient", () => ({
 	api: {
@@ -61,5 +63,58 @@ describe("submitPurchase", () => {
 		// Scope guard: only a LINE may be negative. Widening `money` itself would let a
 		// whole receipt come through negative.
 		await expect(sendSheet({ total: -10, lines: [] })).rejects.toThrow();
+	});
+});
+
+// The receipt refusals carry their own codes so a Spanish technician reads them in
+// Spanish; rewrapping the axios error as a bare message dropped the code.
+describe("a refused receipt call", () => {
+	function refuse(code: string, message: string) {
+		const response = {
+			status: 400,
+			statusText: "Bad Request",
+			headers: {},
+			config: { headers: new AxiosHeaders() },
+			data: { success: false, data: null, error: { code, message } },
+		};
+		mockApi.post.mockRejectedValue(
+			new AxiosError(message, "ERR_BAD_REQUEST", undefined, undefined, response as never),
+		);
+	}
+
+	it("keeps the server's English for an English technician", async () => {
+		refuse("OCR_STILL_READING", "The receipt is still being read");
+		await expect(retryOcr("fp-1")).rejects.toThrow("The receipt is still being read");
+	});
+
+	it("speaks Spanish for a Spanish technician", async () => {
+		await i18n.changeLanguage("es");
+		try {
+			refuse("OCR_STILL_READING", "The receipt is still being read");
+			await expect(retryOcr("fp-1")).rejects.toThrow(i18n.t("errors.OCR_STILL_READING"));
+		} finally {
+			await i18n.changeLanguage("en");
+		}
+	});
+});
+
+// No server answer at all (no signal): the technician's fallback is theirs to read too.
+describe("a field-purchase call that never reached the server", () => {
+	beforeEach(() => {
+		mockApi.post.mockRejectedValue(new AxiosError("Network Error", "ERR_NETWORK"));
+	});
+
+	it("keeps the English fallback for an English technician", async () => {
+		await expect(retryOcr("fp-1")).rejects.toThrow("Could not start reading the receipt");
+	});
+
+	it("speaks Spanish for a Spanish technician", async () => {
+		await i18n.changeLanguage("es");
+		try {
+			await expect(retryOcr("fp-1")).rejects.toThrow(i18n.t("fpApi.retryOcr"));
+			expect(i18n.t("fpApi.retryOcr")).not.toBe("Could not start reading the receipt");
+		} finally {
+			await i18n.changeLanguage("en");
+		}
 	});
 });

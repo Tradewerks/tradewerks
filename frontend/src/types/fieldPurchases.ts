@@ -58,6 +58,18 @@ export type FieldPurchaseDisposition = "receive" | "non_stock";
 /** `skipped` is a success: no provider is configured, so the lines are typed in. */
 export type FieldPurchaseOcrStatus = "not_run" | "skipped" | "pending" | "succeeded" | "failed";
 
+/** Mirrors the backend's `OcrErrorCode` (services/receiptOcr/normalize.ts). */
+export type OcrErrorCode =
+	| "too_large"
+	| "unsupported_image"
+	| "not_configured"
+	| "unreadable"
+	| "provider_busy"
+	| "stalled"
+	| "apply_failed"
+	| "moved_on"
+	| "scans_used_up";
+
 export type OcrFieldKey =
 	| "vendor_name"
 	| "receipt_number"
@@ -213,7 +225,10 @@ export interface FieldPurchase {
 	ocr_completed_at: string | null;
 	/** When the current read started; null on rows read before it was recorded. */
 	ocr_started_at?: string | null;
+	/** English, sometimes a provider's own wording: dispatch and logs only. */
 	ocr_error: string | null;
+	/** Why the read did not land; technician copy is keyed on this. */
+	ocr_error_code?: OcrErrorCode | null;
 	ocr_line_count: number | null;
 	ocr_corrections: number | null;
 	created_at: string;

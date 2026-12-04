@@ -22,19 +22,24 @@ import {
 import { remapHeader, type ExtractedHeader } from "../services/receiptOcr/remap.js";
 import { buildOcrFlags, type OcrFlagSet } from "../services/receiptOcr/flags.js";
 import { ocrMetrics, outcomeForFailure } from "../services/receiptOcr/ocrMetrics.js";
-import type { OcrFieldKey } from "../services/receiptOcr/normalize.js";
+import type { OcrErrorCode, OcrFieldKey } from "../services/receiptOcr/normalize.js";
 import type {
 	field_purchase_match_source,
 	field_purchase_ocr_status,
 } from "../../generated/prisma/client.js";
-import { consumeQuota } from "../lib/entitlements/quota.js";
+import { refusal } from "../lib/fieldPurchaseRefusals.js";
+import { consumeQuota, releaseQuota } from "../lib/entitlements/quota.js";
 import { matchCatalogByCode } from "../services/catalogCodeMatch.js";
 import { rematchLines, resolveLineMatches } from "../services/resolveLineMatches.js";
 import { normalizeProductCode } from "../lib/productCode.js";
 import { learnVendorSkus } from "../services/learnVendorSkus.js";
 import { provisionalItemFor } from "../services/provisionalItemFor.js";
 
-const STILL_READING = "The receipt is still being read — wait a moment, then try again";
+export const STILL_READING = "The receipt is still being read — wait a moment, then try again";
+export const ALREADY_BEING_READ = "This receipt is already being read";
+export const RETRY_READ_FAILED = "Could not read the receipt again — enter the lines by hand";
+/** A prefix: the message goes on to name the technician who submitted it. */
+export const RECEIPT_ALREADY_SUBMITTED = "This receipt image has already been submitted";
 export const READ_STALLED =
 	"Reading the receipt never finished — tap Try again under the photo (or Replace photo), then submit";
 
@@ -52,8 +57,7 @@ export function readInFlight(
 	return !started || now - started.getTime() < OCR_STALE_MS;
 }
 
-export const SCANS_USED_UP =
-	"This month's receipt scans are used up. Enter the lines by hand; scanning resumes on the 1st (UTC).";
+export const SCANS_USED_UP = refusal("scansUsedUp");
 
 /**
  * Approving a purchase needs a supplier to attribute the buy to, and approval is
@@ -66,6 +70,13 @@ export const SUPPLIER_REQUIRED = "Link a supplier to approve";
 // Charged before the vendor call, so a read that then fails still counts: the vendor bills it.
 const claimScan = async (orgId: string) =>
 	(await consumeQuota(orgId, "receipt_scans_month")).allowed;
+
+/** For a claim whose read never started. Logged, not thrown: the caller is already failing. */
+async function giveScanBack(orgId: string, purchaseId: string) {
+	await releaseQuota(orgId, "receipt_scans_month").catch((err: unknown) =>
+		log.error({ err, orgId, purchaseId }, "receipt scan claimed but could not be given back"),
+	);
+}
 
 /** One extracted line plus whether it was written onto the purchase. */
 type ExtractedSnapshot = ExtractedLine & { applied: boolean };
@@ -223,6 +234,7 @@ const PURCHASE_SELECT = {
 	ocr_completed_at: true,
 	ocr_started_at: true,
 	ocr_error: true,
+	ocr_error_code: true,
 	ocr_line_count: true,
 	ocr_corrections: true,
 	created_at: true,
@@ -795,7 +807,7 @@ export async function requestGrant(
 			where: { technician_id: techId },
 			select: { id: true, is_active: true },
 		});
-		if (existing?.is_active) return { err: "You already have purchasing authority" };
+		if (existing?.is_active) return { err: refusal("alreadyHaveAuthority") };
 
 		const tech = await sdb.technician.findFirst({
 			where: { id: techId },
@@ -929,7 +941,7 @@ export async function createPurchase(
 		// never starts a flow that cannot end.
 		const grant = await activeGrant(orgId, techId);
 		if (!grant || !grant.is_active) {
-			return { err: "You do not have an active field purchase authorization" };
+			return { err: refusal("noAuthority") };
 		}
 
 		const jobIds = parsed.allocations.map((a) => a.job_id);
@@ -1183,7 +1195,7 @@ export async function getPurchase(
 		where: { id: purchaseId, ...visibilityWhere(context) },
 		select: PURCHASE_SELECT,
 	});
-	if (!purchase) return { err: "Field purchase not found" };
+	if (!purchase) return { err: refusal("notFound") };
 
 	const events = await sdb.field_purchase_event.findMany({
 		where: { field_purchase_id: purchaseId },
@@ -1223,7 +1235,7 @@ export async function getPurchaseExtraction(
 			ocr_completed_at: true,
 		},
 	});
-	if (!row) return { err: "Field purchase not found" };
+	if (!row) return { err: refusal("notFound") };
 
 	return {
 		extraction: {
@@ -1290,7 +1302,7 @@ export async function getCaptureLocation(
 			captured_at: true,
 		},
 	});
-	if (!row) return { err: "Field purchase not found" };
+	if (!row) return { err: refusal("notFound") };
 	return { location: row };
 }
 
@@ -1315,6 +1327,8 @@ async function loadEditable(orgId: string, purchaseId: string, context?: UserCon
 			updated_at: true,
 		},
 	});
+	// Literal types, not refusal(): callers narrow on `loaded.err` being truthy, which a
+	// plain string cannot promise. The route still keys these by REFUSALS' templates.
 	if (!purchase) return { err: "Field purchase not found" as const };
 	if (context?.techId && purchase.technician_id !== context.techId) {
 		return { err: "You can only edit your own field purchases" as const };
@@ -1792,7 +1806,7 @@ export async function assignLineJob(
 				allocations: { select: { id: true, job_id: true, job_visit_id: true } },
 			},
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		// Review is the moment for this. Once decided the money is settled, and a
 		// reviewer who wants a different answer has a query and a re-submit.
 		if (existing.status !== "pending_review") {
@@ -1863,7 +1877,7 @@ export async function linkSupplier(
 			where: { id: purchaseId },
 			select: { id: true, supplier_id: true, qb_sync_status: true },
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 
 		const supplier = await db.supplier.findFirst({
 			where: { id: parsed.supplier_id, organization_id: orgId },
@@ -1955,19 +1969,26 @@ export async function uploadReceipt(
 			select: { id: true, technician: { select: { name: true } } },
 		});
 		if (clash) {
-			return { err: `This receipt image has already been submitted (${clash.technician.name})` };
+			return { err: `${RECEIPT_ALREADY_SUBMITTED} (${clash.technician.name})` };
 		}
 
 		// Same bytes on the same purchase that already read successfully is a
 		// retry of the upload, not a new receipt to bill the OCR provider for again.
+		// Also after a failed or still-pending read: that read was billed, and the tech's
+		// "did that go through?" retry must neither pay again nor wipe its reason. Try
+		// again under the photo is the deliberate re-read.
 		const alreadyRead =
-			loaded.purchase.receipt_image_hash === hash && loaded.purchase.ocr_status === "succeeded";
+			loaded.purchase.receipt_image_hash === hash &&
+			(loaded.purchase.ocr_status === "succeeded" ||
+				loaded.purchase.ocr_status === "failed" ||
+				loaded.purchase.ocr_status === "pending");
 
 		const url = await uploadFile(file.buffer, file.mimetype, file.originalname, "receipts");
 
 		// An oversized image is refused by runReceiptOcr before any vendor call, so it is not charged.
 		const wantsRead = !!provider && !alreadyRead && file.buffer.byteLength <= OCR_MAX_BYTES;
 		const usedUp = wantsRead && !(await claimScan(orgId));
+		const claimed = wantsRead && !usedUp;
 		const reads = !!provider && !alreadyRead && !usedUp;
 		if (usedUp && provider) ocrMetrics.read(provider.name, "skipped");
 
@@ -1981,21 +2002,19 @@ export async function uploadReceipt(
 					capture_lat: parsed.capture_lat ?? null,
 					capture_lng: parsed.capture_lng ?? null,
 					capture_accuracy_m: parsed.capture_accuracy_m ?? null,
-					ocr_status:
-						!provider || usedUp
-							? "skipped"
-							: alreadyRead
-								? loaded.purchase.ocr_status
-								: "pending",
-					ocr_provider: provider?.name ?? null,
-					ocr_error: usedUp ? SCANS_USED_UP : null,
+					...(alreadyRead
+						? { ocr_status: loaded.purchase.ocr_status }
+						: {
+								ocr_status: !provider || usedUp ? "skipped" : "pending",
+								ocr_provider: provider?.name ?? null,
+								ocr_error: usedUp ? SCANS_USED_UP : null,
+								ocr_error_code: usedUp ? "scans_used_up" : null,
+								// The old image's chips describe a different receipt; if the new
+								// read is skipped or fails nothing would ever replace them.
+								ocr_field_flags: Prisma.DbNull,
+								ocr_field_review: {},
+							}),
 					...(reads && { ocr_started_at: new Date(), ocr_attempts: 1 }),
-					// The old image's chips describe a different receipt; if the new read
-					// is skipped or fails nothing would ever replace them.
-					...(!alreadyRead && {
-						ocr_field_flags: Prisma.DbNull,
-						ocr_field_review: {},
-					}),
 				},
 				select: PURCHASE_SELECT,
 			});
@@ -2008,6 +2027,10 @@ export async function uploadReceipt(
 				{ hash, has_geo: parsed.capture_lat != null },
 			);
 			return row;
+		}).catch(async (err: unknown) => {
+			// Charged above, but no read will start: give the scan back.
+			if (claimed) await giveScanBack(orgId, purchaseId);
+			throw err;
 		});
 
 		// Not awaited: a technician on a field connection should not hold the upload
@@ -2042,6 +2065,7 @@ async function failExtraction(
 	orgId: string,
 	purchaseId: string,
 	message: string,
+	code: OcrErrorCode,
 	startedFor?: string | null,
 ): Promise<boolean> {
 	const stamped = await getScopedDb(orgId)
@@ -2054,12 +2078,20 @@ async function failExtraction(
 			data: {
 				ocr_status: "failed",
 				ocr_error: message.slice(0, 500),
+				ocr_error_code: code,
 				ocr_completed_at: new Date(),
 			},
 		})
 		.then(
 			() => true,
-			() => false,
+			(err: unknown) => {
+				// P2025 is the guard doing its job: a newer read owns the row. Anything else
+				// leaves the row pending with no trace of why.
+				if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025")) {
+					log.error({ err, purchaseId, code }, "receipt OCR failure could not be recorded");
+				}
+				return false;
+			},
 		);
 	if (stamped) emitToOrg(orgId, "field_purchase:ocr", { id: purchaseId, status: "failed" });
 	return stamped;
@@ -2107,6 +2139,7 @@ export async function runReceiptOcr(
 			orgId,
 			purchaseId,
 			`Receipt image is too large to read (${Math.ceil(file.buffer.byteLength / 1024 / 1024)} MB) - enter the lines by hand`,
+			"too_large",
 			startedFor,
 		);
 		ocrMetrics.read(provider.name, "failed");
@@ -2125,6 +2158,19 @@ export async function runReceiptOcr(
 		ocrMetrics.read(provider.name, outcomeForFailure(kind));
 		if (kind !== "final") {
 			log.warn({ err, purchaseId, kind }, "receipt OCR failed retryably - left pending for the sweeper");
+			// Only while this read still owns the row; a newer photo's read is not busy.
+			await sdb.field_purchase
+				.updateMany({
+					where: {
+						id: purchaseId,
+						ocr_status: "pending",
+						...(startedFor != null && { receipt_image_hash: startedFor }),
+					},
+					data: { ocr_error_code: "provider_busy" },
+				})
+				.catch((markErr: unknown) =>
+					log.warn({ err: markErr, purchaseId }, "receipt OCR busy marker could not be written"),
+				);
 			return;
 		}
 		log.warn({ err, purchaseId }, "receipt OCR failed");
@@ -2132,6 +2178,7 @@ export async function runReceiptOcr(
 			orgId,
 			purchaseId,
 			err instanceof Error ? err.message : "Extraction failed",
+			err instanceof OcrProviderError ? err.code : "unreadable",
 			startedFor,
 		);
 		return;
@@ -2201,6 +2248,7 @@ export async function runReceiptOcr(
 					data: {
 						ocr_status: "failed",
 						ocr_error: "The purchase moved on before the receipt was read",
+						ocr_error_code: "moved_on",
 						ocr_completed_at: new Date(),
 					},
 				});
@@ -2287,6 +2335,7 @@ export async function runReceiptOcr(
 					ocr_line_count: extraction.lines.length,
 					ocr_completed_at: new Date(),
 					ocr_error: null,
+					ocr_error_code: null,
 					ocr_field_flags: flagSet as unknown as Prisma.InputJsonValue,
 					// Answers to the previous read mean nothing against this one.
 					ocr_field_review: {},
@@ -2343,6 +2392,7 @@ export async function runReceiptOcr(
 			orgId,
 			purchaseId,
 			err instanceof Error ? err.message : "Could not apply the extraction",
+			"apply_failed",
 			startedFor,
 		);
 		ocrMetrics.read(provider.name, "failed");
@@ -2375,7 +2425,7 @@ export async function retryOcr(
 		// unmapped throw it reached the technician as a 500; the receipt is already
 		// attached, so the honest answer is that reading failed and typing works.
 		log.warn({ err, purchaseId }, "retrying receipt OCR failed");
-		return { err: "Could not read the receipt again — enter the lines by hand" };
+		return { err: RETRY_READ_FAILED };
 	}
 }
 
@@ -2398,21 +2448,22 @@ async function startOcrRead(
 			updated_at: true,
 		},
 	});
-	if (!row?.receipt_image_url) return { err: "This purchase has no receipt image to read" };
-	if (readInFlight(row)) return { err: "This receipt is already being read" };
+	if (!row?.receipt_image_url) return { err: refusal("noReceiptToRead") };
+	if (readInFlight(row)) return { err: ALREADY_BEING_READ };
 
 	const provider = getReceiptOcrProvider();
-	if (!provider) return { err: "Receipt reading is not configured — enter the lines by hand" };
+	if (!provider) return { err: refusal("readerNotConfigured") };
 
 	const stored = await getBuffer(row.receipt_image_url);
-	if (stored.buffer.byteLength <= OCR_MAX_BYTES && !(await claimScan(orgId)))
-		return { err: SCANS_USED_UP };
+	const charges = stored.buffer.byteLength <= OCR_MAX_BYTES;
+	if (charges && !(await claimScan(orgId))) return { err: SCANS_USED_UP };
 	await sdb.field_purchase.update({
 		where: { id: purchaseId },
 		data: {
 			ocr_status: "pending",
 			ocr_provider: provider.name,
 			ocr_error: null,
+			ocr_error_code: null,
 			ocr_started_at: new Date(),
 			// The technician asked: a fresh run of attempts, not one more on the sweeper's count.
 			ocr_attempts: 1,
@@ -2421,6 +2472,9 @@ async function startOcrRead(
 			ocr_field_flags: Prisma.DbNull,
 			ocr_field_review: {},
 		},
+	}).catch(async (err: unknown) => {
+		if (charges) await giveScanBack(orgId, purchaseId);
+		throw err;
 	});
 
 	void runReceiptOcr(
@@ -2452,7 +2506,7 @@ export async function requestPreauth(
 		// with no action that the server would accept and no way to discard it.
 		const from = loaded.purchase!.status;
 		if (from !== "draft" && from !== "preauth_denied") {
-			return { err: "Pre-authorization can only be requested before the purchase is made" };
+			return { err: refusal("preauthTooLate") };
 		}
 
 		// A refund is created at `draft` and this flow accepts drafts, but every
@@ -2461,7 +2515,7 @@ export async function requestPreauth(
 		// `pending_preauth`, overwrites the amount and rewrites the shares, with no
 		// exit that settles the credit.
 		if (loaded.purchase!.kind === "refund") {
-			return { err: "A refund does not need pre-authorization — the money is coming back" };
+			return { err: refusal("refundNoPreauth") };
 		}
 		if (loaded.purchase!.ocr_status === "pending") {
 			return { err: readInFlight(loaded.purchase!) ? STILL_READING : READ_STALLED };
@@ -2579,7 +2633,7 @@ export async function decidePreauth(
 			where: { id: purchaseId },
 			select: { id: true, status: true, technician_id: true, estimated_amount: true },
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		if (existing.status !== "pending_preauth") {
 			return { err: "This purchase is not awaiting pre-authorization" };
 		}
@@ -2928,12 +2982,12 @@ export async function submitPurchase(
 				allocations: { select: { job_id: true, job_visit_id: true, amount: true } },
 			},
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		if (context?.techId && existing.technician_id !== context.techId) {
-			return { err: "You can only submit your own field purchases" };
+			return { err: refusal("notYoursSubmit") };
 		}
 		if (!isTechEditable(existing.status)) {
-			return { err: `A purchase in status ${existing.status} cannot be submitted` };
+			return { err: refusal("submitLocked", { status: existing.status }) };
 		}
 
 		if (existing.kind === "refund") {
@@ -2947,9 +3001,9 @@ export async function submitPurchase(
 						},
 					})
 				: null;
-			if (!parent) return { err: "This refund is not attached to a purchase" };
+			if (!parent) return { err: refusal("refundNotAttached") };
 			if (parent.status !== "approved") {
-				return { err: "A refund can only be raised against an approved purchase" };
+				return { err: refusal("refundNeedsApproved") };
 			}
 			// The receipt is still the only proof, so a credit larger than what was
 			// reimbursed is not a refund - it is a second, unexamined payment. Summed
@@ -2967,7 +3021,7 @@ export async function submitPurchase(
 			const claimed = sumDecimal([refundClaim(existing), ...siblings.map(refundClaim)]);
 			if (claimed.greaterThan(toDecimal(parent.total))) {
 				return {
-					err: "This refund and the others against the same purchase would exceed it",
+					err: refusal("refundExceeds"),
 				};
 			}
 			// The reversal lands on the jobs that were charged. A job the purchase
@@ -2977,18 +3031,18 @@ export async function submitPurchase(
 				parentJobs.size > 0 &&
 				existing.allocations.some((a) => !parentJobs.has(a.job_id))
 			) {
-				return { err: "A refund can only credit jobs the original purchase was for" };
+				return { err: refusal("refundJobsOnly") };
 			}
 		}
 
 		// The image is mandatory even with no OCR in play: it is the only evidence
 		// the purchase happened.
-		if (!existing.receipt_image_url) return { err: "A receipt image is required" };
-		if (existing.lines.length === 0) return { err: "At least one receipt line is required" };
+		if (!existing.receipt_image_url) return { err: refusal("receiptRequired") };
+		if (existing.lines.length === 0) return { err: refusal("lineRequired") };
 
 		const unverified = existing.lines.filter((l) => !l.verified_at);
 		if (unverified.length > 0) {
-			return { err: `Verify every line before submitting (${unverified.length} left)` };
+			return { err: refusal("verifyLines", { count: unverified.length }) };
 		}
 
 		// The flags that gate below are written when the read lands; submitting
@@ -3000,7 +3054,7 @@ export async function submitPurchase(
 		const unresolved = unresolvedOcrFields(existing.ocr_field_flags, existing.ocr_field_review);
 		if (unresolved.length > 0) {
 			return {
-				err: `Check the flagged receipt fields before submitting: ${unresolved.join(", ")}`,
+				err: refusal("checkFlagged", { fields: unresolved.join(", ") }),
 			};
 		}
 
@@ -3012,7 +3066,7 @@ export async function submitPurchase(
 		// to ask, and `settleAllocations` has already answered it.
 		const unassigned = existing.lines.filter((l) => !l.allocation_id).length;
 		if (existing.allocations.length > 1 && unassigned > 0) {
-			return { err: `Say which job each line was for (${unassigned} left)` };
+			return { err: refusal("sayJob", { count: unassigned }) };
 		}
 
 		const purchasedAt = existing.purchased_at ?? new Date();
@@ -3033,7 +3087,7 @@ export async function submitPurchase(
 			kind: existing.kind,
 		});
 		if (!verdict.authorized) {
-			return { err: "You do not have an active field purchase authorization" };
+			return { err: refusal("noAuthority") };
 		}
 		// A breach needs a dispatcher's yes first — but only before the money is
 		// spent. Two statuses are past that point: one already pre-authorized above
@@ -3044,7 +3098,7 @@ export async function submitPurchase(
 		const spentAlready = existing.status === "preauth_approved" || existing.status === "queried";
 		if (verdict.requires_preauth && !spentAlready) {
 			return {
-				err: `This amount exceeds your limit (${verdict.breaches.map((b) => b.code).join(", ")}) — request pre-authorization first`,
+				err: refusal("overLimit", { limits: verdict.breaches.map((b) => b.code).join(", ") }),
 			};
 		}
 
@@ -3206,15 +3260,15 @@ export async function deletePurchase(
 		where: { id: purchaseId },
 		select: { id: true, status: true, technician_id: true },
 	});
-	if (!existing) return { err: "Field purchase not found" };
+	if (!existing) return { err: refusal("notFound") };
 	if (context?.techId && existing.technician_id !== context.techId) {
-		return { err: "You can only delete your own field purchases" };
+		return { err: refusal("notYoursDelete") };
 	}
 	// Draft only: once submitted, the row is part of the money trail. Worded off
 	// the "Only a" prefix on purpose — the route maps that prefix to 403, which is
 	// the right answer for separation of duties and a false one here.
 	if (existing.status !== "draft") {
-		return { err: "This purchase is not a draft, so it cannot be deleted" };
+		return { err: refusal("notDraft") };
 	}
 	await sdb.field_purchase.delete({ where: { id: purchaseId } });
 	return { deleted: true };
@@ -3501,7 +3555,7 @@ export async function reviewPurchase(
 				},
 			},
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		if (existing.status !== "pending_review") {
 			return { err: "This purchase is not awaiting review" };
 		}
@@ -3694,13 +3748,13 @@ export async function createRefund(
 				allocations: { select: { job_id: true, job_visit_id: true } },
 			},
 		});
-		if (!parent) return { err: "Field purchase not found" };
-		if (parent.kind !== "purchase") return { err: "A refund cannot itself be refunded" };
+		if (!parent) return { err: refusal("notFound") };
+		if (parent.kind !== "purchase") return { err: refusal("refundOfRefund") };
 		if (parent.status !== "approved") {
-			return { err: "A refund can only be raised against an approved purchase" };
+			return { err: refusal("refundNeedsApproved") };
 		}
 		if (parent.technician_id !== techId) {
-			return { err: "You can only refund your own field purchases" };
+			return { err: refusal("notYoursRefund") };
 		}
 
 		// A second tap on "Return a part" is the technician going back to the
@@ -3774,7 +3828,7 @@ export async function settleRefund(
 			where: { id: purchaseId },
 			select: { id: true, kind: true, status: true, refund_settled_at: true, flags: true },
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		if (existing.kind !== "refund") return { err: "Only refunds can be settled" };
 		if (existing.status !== "approved") return { err: "This refund has not been approved" };
 		if (existing.refund_settled_at) return { err: "This refund is already settled" };
@@ -3856,7 +3910,7 @@ export async function secondSignoff(
 				},
 			},
 		});
-		if (!existing) return { err: "Field purchase not found" };
+		if (!existing) return { err: refusal("notFound") };
 		if (existing.status !== "pending_second_signoff") {
 			return { err: "This purchase is not awaiting a second sign-off" };
 		}

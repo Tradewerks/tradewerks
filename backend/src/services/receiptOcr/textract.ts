@@ -13,10 +13,12 @@ import {
 	toSignedMoney,
 	toText,
 	type ExtractedLine,
+	type OcrErrorCode,
 	type OcrFailureKind,
 	type OcrFile,
 	type ReceiptExtraction,
 } from "./normalize.js";
+import { cleanDescription, receiptTaxFlag } from "./cleanDescription.js";
 import { Slots } from "./slots.js";
 import { normalizeVendor, vendorsNear } from "../../lib/fieldPurchase.js";
 import { log } from "../appLogger.js";
@@ -80,6 +82,7 @@ function isWebp(buffer: Buffer): boolean {
 export function describeFailure(err: unknown): {
 	message: string;
 	kind: OcrFailureKind;
+	code: OcrErrorCode;
 } {
 	const name = (err as { name?: unknown })?.name;
 	const message = (err as { message?: unknown })?.message;
@@ -90,6 +93,7 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract did not answer in time - enter the receipt by hand",
 				kind: "timeout",
+				code: "provider_busy",
 			};
 		case "AccessDeniedException":
 		case "UnrecognizedClientException":
@@ -98,6 +102,7 @@ export function describeFailure(err: unknown): {
 				message:
 					"Receipt reading isn't set up correctly - enter the receipt by hand",
 				kind: "final",
+				code: "not_configured",
 			};
 		case "ThrottlingException":
 		case "ProvisionedThroughputExceededException":
@@ -105,12 +110,14 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract is rate limiting - retry the receipt shortly",
 				kind: "throttled",
+				code: "provider_busy",
 			};
 		case "DocumentTooLargeException":
 			return {
 				message:
 					"The receipt image is too large for Textract - enter the receipt by hand",
 				kind: "final",
+				code: "too_large",
 			};
 		case "UnsupportedDocumentException":
 		case "BadDocumentException":
@@ -118,11 +125,14 @@ export function describeFailure(err: unknown): {
 			return {
 				message: "Textract would not accept this receipt - enter it by hand",
 				kind: "final",
+				code: "unsupported_image",
 			};
 	}
+	const transient = isTransient(err);
 	return {
 		message: "Textract could not read this receipt - enter it by hand",
-		kind: isTransient(err) ? "unavailable" : "final",
+		kind: transient ? "unavailable" : "final",
+		code: transient ? "provider_busy" : "unreadable",
 	};
 }
 
@@ -170,6 +180,7 @@ export async function extractWithTextract(
 		throw new OcrProviderError(
 			"Textract cannot read WebP images - enter the receipt by hand",
 			"final",
+			"unsupported_image",
 		);
 	}
 	textractSlots.max = maxConcurrency();
@@ -177,6 +188,7 @@ export async function extractWithTextract(
 		throw new OcrProviderError(
 			"Receipt reading is busy - it will be retried shortly",
 			"throttled",
+			"provider_busy",
 		);
 	}
 	let res: unknown;
@@ -188,7 +200,7 @@ export async function extractWithTextract(
 		);
 	} catch (err) {
 		const failure = describeFailure(err);
-		throw new OcrProviderError(failure.message, failure.kind);
+		throw new OcrProviderError(failure.message, failure.kind, failure.code);
 	} finally {
 		textractSlots.release();
 	}
@@ -927,24 +939,65 @@ export function mapTextract(raw: unknown): ReceiptExtraction {
 		}
 	}
 
-	const lines = (doc.LineItemGroups ?? [])
-		.flatMap((g) => g.LineItems ?? [])
+	const items = (doc.LineItemGroups ?? []).flatMap((g) => g.LineItems ?? []);
+	const taxFlag = receiptTaxFlag(
+		items.flatMap((item) => {
+			const text = valueOf(
+				best(item.LineItemExpenseFields ?? [], "ITEM"),
+			);
+			return typeof text === "string" ? [text] : [];
+		}),
+	);
+	const lines = items
 		.map((item) => {
 			const own = item.LineItemExpenseFields ?? [];
 			const description = best(own, "ITEM");
 			const price = best(own, "PRICE");
-			const confidence = confidenceOf(description);
+			const codeRaw = valueOf(best(own, "PRODUCT_CODE"));
+			// "577786060 5733\n-": a wrapped code carries the next line's dash.
+			const code =
+				typeof codeRaw === "string"
+					? codeRaw.replace(/\s+/g, " ").replace(/[\s-]+$/, "") ||
+						null
+					: codeRaw;
+			const quantity = valueOf(best(own, "QUANTITY"));
+			const lineTotal = parsePrintedMoney(valueOf(price));
+			// "4@22.98": quantity and unit price printed as one field.
+			const unitRaw = valueOf(best(own, "UNIT_PRICE"));
+			const at =
+				typeof unitRaw === "string"
+					? /^\s*(\d{1,4})\s*@\s*(\S.*)$/.exec(unitRaw)
+					: null;
+			const unitPrice = parsePrintedMoney(at ? at[2] : unitRaw);
+			const rawText = valueOf(description);
+			const cleaned =
+				typeof rawText === "string"
+					? cleanDescription(rawText, {
+							codes: own
+								.filter((f) => typeOf(f) === "PRODUCT_CODE")
+								.map((f) => valueOf(f))
+								.filter(
+									(v): v is string => typeof v === "string",
+								),
+							money: [lineTotal, unitPrice],
+							taxFlag,
+						})
+					: null;
+			let confidence = confidenceOf(description);
+			// Below the line cutoff, so a pen-written line gets the low-confidence mark.
+			if (
+				isHandwritten(description) ||
+				isHandwritten(price) ||
+				cleaned?.fallback
+			)
+				confidence = Math.min(confidence ?? 0.5, 0.5);
 			return normalizeLine({
-				description: valueOf(description),
-				quantity: valueOf(best(own, "QUANTITY")),
-				unit_price: parsePrintedMoney(valueOf(best(own, "UNIT_PRICE"))),
-				line_total: parsePrintedMoney(valueOf(price)),
-				product_code: valueOf(best(own, "PRODUCT_CODE")),
-				// Below the line cutoff, so a pen-written line gets the low-confidence mark.
-				confidence:
-					isHandwritten(description) || isHandwritten(price)
-						? Math.min(confidence ?? 0.5, 0.5)
-						: confidence,
+				description: cleaned ? cleaned.description : rawText,
+				quantity: quantity ?? at?.[1],
+				unit_price: unitPrice,
+				line_total: lineTotal,
+				product_code: code ?? cleaned?.code,
+				confidence,
 			});
 		})
 		.filter((l): l is ExtractedLine => l !== null);
