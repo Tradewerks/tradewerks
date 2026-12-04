@@ -8,18 +8,13 @@ import {
 	ResponsiveContainer,
 } from "recharts";
 import Card from "../ui/Card";
-import { formatCurrency } from "../../util/util";
+import { formatAxisCurrency, formatCurrency } from "../../util/util";
 import type { RecurringRevenueTrendPoint } from "../../types/reports";
 
 interface RecurringRevenueTrendChartProps {
 	data: RecurringRevenueTrendPoint[];
 }
 
-const formatAxisCurrency = (value: number) => {
-	if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-	if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-	return `$${value}`;
-};
 
 
 const monthShort = (key: string) => {

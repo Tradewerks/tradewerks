@@ -10,18 +10,13 @@ import {
 } from "recharts";
 import Card from "../ui/Card";
 import { DropdownFilter } from "../ui/StatusFilter";
-import { formatCurrency } from "../../util/util";
+import { formatAxisCurrency, formatCurrency } from "../../util/util";
 import type { FieldAddedRevenueTrend } from "../../types/reports";
 
 interface FieldAddedRevenueTrendChartProps {
 	trend: FieldAddedRevenueTrend;
 }
 
-const formatAxisCurrency = (value: number) => {
-	if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-	if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-	return `$${value}`;
-};
 
 const monthShort = (key: string) => {
 	const [y, m] = key.split("-").map(Number);

@@ -10,7 +10,7 @@ import {
 	ResponsiveContainer,
 } from "recharts";
 import Card from "../ui/Card";
-import { formatCurrency } from "../../util/util";
+import { formatAxisCurrency, formatCurrency } from "../../util/util";
 import type {
 	AgedReceivablesResponse,
 	AgedReceivablesBucket,
@@ -72,12 +72,6 @@ interface ColumnDatum {
 	fill: string;
 }
 
-// Compact currency for the value axis ($31.4k / $1.2M) so ticks stay readable.
-const formatAxisCurrency = (value: number) => {
-	if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-	if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-	return `$${value}`;
-};
 
 function CustomTooltip({
 	active,

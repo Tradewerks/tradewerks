@@ -8,7 +8,7 @@ import {
 	ResponsiveContainer,
 } from "recharts";
 import Card from "../ui/Card";
-import { formatCurrency } from "../../util/util";
+import { formatAxisCurrency, formatCurrency } from "../../util/util";
 import { JobStatusLabels } from "../../types/jobs";
 import type { JobBacklogResponse, JobBacklogStatusRow } from "../../types/reports";
 
@@ -18,12 +18,6 @@ const BUCKETS = [
 	{ key: "stalled", label: "30+ days", fill: "var(--color-chart-error)" },
 ] as const;
 
-// Compact currency 
-const formatAxisCurrency = (value: number) => {
-	if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-	if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-	return `$${value}`;
-};
 
 function BacklogTooltip({
 	active,

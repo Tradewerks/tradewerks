@@ -18,6 +18,16 @@ export const formatter = new Intl.NumberFormat(navigator.languages, {
 	compactDisplay: "short",
 });
 
+const axisCurrency = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	notation: "compact",
+	minimumFractionDigits: 0,
+	maximumFractionDigits: 1,
+});
+// Chart value axes: $500, $1.5K, $2K, $1.2M.
+export const formatAxisCurrency = (value: number) => axisCurrency.format(value);
+
 export const formatCurrency = (amount: number) => {
 	return new Intl.NumberFormat("en-US", {
 		style: "currency",

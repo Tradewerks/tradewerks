@@ -9,7 +9,7 @@ import {
 	ResponsiveContainer,
 } from "recharts";
 import Card from "../ui/Card";
-import { formatCurrency } from "../../util/util";
+import { formatAxisCurrency, formatCurrency } from "../../util/util";
 import type { RevenueMonthData } from "../../types/reports";
 
 interface RevenueYTDChartProps {
@@ -28,11 +28,6 @@ const MONTHS = [
 	"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const formatYAxis = (value: number) => {
-	if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-	if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-	return `$${value}`;
-};
 
 function CustomTooltip({
 	active,
@@ -140,7 +135,7 @@ export default function RevenueYTDChart({
 							axisLine={false}
 							tickLine={false}
 							tick={{ fill: "var(--color-chart-axis)", fontSize: 12 }}
-							tickFormatter={formatYAxis}
+							tickFormatter={formatAxisCurrency}
 							width={48}
 						/>
 						<Tooltip
