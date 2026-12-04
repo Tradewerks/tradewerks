@@ -481,6 +481,7 @@ const cogsByJobRow = (tz: string) => (r: CogsByJobRow): ReportRow => ({
 	clientName: r.clientName,
 	status: r.status,
 	totalCogs: r.totalCogs ?? "—",
+	_exactCogs: r.exactCogs,
 	costCoverage: r.costCoverage,
 	itemCount: r.itemCount,
 	qtyConsumed: r.qtyConsumed,
@@ -495,6 +496,7 @@ const cogsByItemRow = (tz: string) => (r: CogsByItemRow): ReportRow => ({
 	unit: r.unit,
 	quantity: r.quantity,
 	totalCogs: r.totalCogs ?? "—",
+	_exactCogs: r.exactCogs,
 	avgUnitCost: r.avgUnitCost ?? "—",
 	costCoverage: r.costCoverage,
 	qtyConsumed: r.qtyConsumed,
@@ -787,7 +789,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 			return { rows: rows.map(cogsByJobRow(q.tz)), summary: { truncated, trend } };
 		},
 		filteredSummary: (rows) => ({
-			totalCogs: round2(rows.reduce((s, r) => s + num(r.totalCogs), 0)),
+			totalCogs: round2(rows.reduce((s, r) => s + num(r._exactCogs), 0)),
 			jobCount: rows.length,
 			jobsMissingCostData: rows.filter(r => r.costCoverage !== "Full").length,
 		}),
@@ -798,7 +800,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 			return { rows: rows.map(cogsByItemRow(q.tz)), summary: { truncated, trend } };
 		},
 		filteredSummary: (rows) => ({
-			totalCogs: round2(rows.reduce((s, r) => s + num(r.totalCogs), 0)),
+			totalCogs: round2(rows.reduce((s, r) => s + num(r._exactCogs), 0)),
 			itemCount: rows.length,
 			itemsMissingCostData: rows.filter(r => r.costCoverage !== "Full").length,
 		}),

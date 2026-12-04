@@ -350,9 +350,9 @@ describe("REPORT_DEFINITIONS[\"cogs-by-job\"].filteredSummary", () => {
 
 	it("sums totalCogs, counts jobs, and counts jobs whose coverage isn't 'Full'", () => {
 		const rows = [
-			{ totalCogs: 20, costCoverage: "Full" },
-			{ totalCogs: 8, costCoverage: "Estimated" },
-			{ totalCogs: "—", costCoverage: "No Cost Data" },
+			{ totalCogs: 20, _exactCogs: 20, costCoverage: "Full" },
+			{ totalCogs: 8, _exactCogs: 8, costCoverage: "Estimated" },
+			{ totalCogs: "—", _exactCogs: 0, costCoverage: "No Cost Data" },
 		];
 
 		expect(filteredSummary(rows)).toEqual({
@@ -366,6 +366,16 @@ describe("REPORT_DEFINITIONS[\"cogs-by-job\"].filteredSummary", () => {
 		const rows = [{ totalCogs: "—", costCoverage: "No Cost Data" }];
 
 		expect(filteredSummary(rows).totalCogs).toBe(0);
+	});
+
+	it("rounds the unrounded row costs once, so by-job and by-item totals agree", () => {
+		// Rounded rows would sum to 0.02; the true total is 0.01.
+		const rows = [
+			{ totalCogs: 0.01, _exactCogs: 0.005, costCoverage: "Full" },
+			{ totalCogs: 0.01, _exactCogs: 0.005, costCoverage: "Full" },
+		];
+
+		expect(filteredSummary(rows).totalCogs).toBe(0.01);
 	});
 
 	it("returns zeros for an empty (fully filtered-out) row set", () => {
@@ -382,9 +392,9 @@ describe("REPORT_DEFINITIONS[\"cogs-by-item\"].filteredSummary", () => {
 
 	it("sums totalCogs, counts items, and counts items whose coverage isn't 'Full'", () => {
 		const rows = [
-			{ totalCogs: 20, costCoverage: "Full" },
-			{ totalCogs: 8, costCoverage: "Estimated" },
-			{ totalCogs: "—", costCoverage: "No Cost Data" },
+			{ totalCogs: 20, _exactCogs: 20, costCoverage: "Full" },
+			{ totalCogs: 8, _exactCogs: 8, costCoverage: "Estimated" },
+			{ totalCogs: "—", _exactCogs: 0, costCoverage: "No Cost Data" },
 		];
 
 		expect(filteredSummary(rows)).toEqual({

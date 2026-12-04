@@ -3431,13 +3431,15 @@ const costCoverageOf = (exact: number, fallback: number, noCost: number) =>
 const summarizeCostSource = (events: ConsumptionCostRow[]) => {
 	const priced = events.filter((e) => e.costSource !== "no_cost_data");
 	const pricedQty = round2(priced.reduce((s, e) => s + e.qtyConsumed, 0));
-	const pricedTotal = round2(priced.reduce((s, e) => s + e.totalCost, 0));
+	// Unrounded so report totals round once instead of summing rounded rows.
+	const exactCogs = priced.reduce((s, e) => s + e.totalCost, 0);
+	const pricedTotal = round2(exactCogs);
 	const totalCogs = priced.length === 0 ? null : pricedTotal;
 	// "actual" is the price actually paid, so it is exact like wac, not a fallback.
 	const exact = events.filter((e) => e.costSource === "wac" || e.costSource === "actual").length;
 	const noCost = events.length - priced.length;
 	const costCoverage = costCoverageOf(exact, priced.length - exact, noCost);
-	return { totalCogs, costCoverage, pricedQty, pricedTotal };
+	return { totalCogs, exactCogs, costCoverage, pricedQty, pricedTotal };
 }
 
 export interface CogsTrendPoint {
@@ -3481,7 +3483,7 @@ export const getCogsByJobReport = async (
 	});
 	const rows = jobs.map((job) =>{
 		const evs = byJob.get(job.id)!;
-		const { totalCogs, costCoverage } = summarizeCostSource(evs);
+		const { totalCogs, exactCogs, costCoverage } = summarizeCostSource(evs);
 		return {
 			id: job.id,
 			jobNumber: job.job_number,
@@ -3489,7 +3491,8 @@ export const getCogsByJobReport = async (
 			clientName: job.client.name,
 			status: job.status,
 			totalCogs,
-			costCoverage, 
+			exactCogs,
+			costCoverage,
 			itemCount: new Set(evs.map(e => e.inventoryItemId)).size,
 			qtyConsumed: round2(evs.reduce((s, e) => s + e.qtyConsumed, 0)),
 			lastConsumedAt: evs.reduce((max, e) => (e.consumedAt > max ? e.consumedAt : max), evs[0].consumedAt),
@@ -3522,7 +3525,7 @@ export const getCogsByItemReport = async (
 	});
 	const rows = items.map((item) =>{
 		const evs = byItem.get(item.id)!;
-		const { totalCogs, costCoverage, pricedQty, pricedTotal } = summarizeCostSource(evs);
+		const { totalCogs, exactCogs, costCoverage, pricedQty, pricedTotal } = summarizeCostSource(evs);
 		return {
 			id: item.id,
 			name: item.name,
@@ -3531,6 +3534,7 @@ export const getCogsByItemReport = async (
 			unit: item.unit,
 			quantity: item.quantity,
 			totalCogs,
+			exactCogs,
 			costCoverage,
 			jobCount: new Set(evs.map(e => e.jobId)).size,
 			qtyConsumed: round2(evs.reduce((s, e) => s + e.qtyConsumed, 0)),
