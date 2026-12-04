@@ -359,6 +359,7 @@ const forecastRow = (tz: string) => (r: ForecastRaw): ReportRow => ({
 const receivableRow = (r: ReceivableRaw): ReportRow => ({
 	id: r.clientId,
 	clientName: r.clientName,
+	bucketCurrent: r.bucketCurrent,
 	bucket0_30: r.bucket0_30,
 	bucket31_60: r.bucket31_60,
 	bucket61_90: r.bucket61_90,
@@ -686,6 +687,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
 			rows: (await getAgedReceivablesByClient(orgId)).map(receivableRow),
 		}),
 		filteredSummary: (rows) => ({
+			bucketCurrent: round2(rows.reduce((s, r) => s + num(r.bucketCurrent), 0)),
 			bucket0_30: round2(rows.reduce((s, r) => s + num(r.bucket0_30), 0)),
 			bucket31_60: round2(rows.reduce((s, r) => s + num(r.bucket31_60), 0)),
 			bucket61_90: round2(rows.reduce((s, r) => s + num(r.bucket61_90), 0)),

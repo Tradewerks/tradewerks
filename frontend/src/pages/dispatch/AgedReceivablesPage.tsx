@@ -30,7 +30,8 @@ import type { ReportFetchParams } from "../../types/reports";
 
 const COLS: ColumnOption[] = [
 	{ key: "clientName", label: "Client" },
-	{ key: "bucket0_30", label: "0-30 days" },
+	{ key: "bucketCurrent", label: "Current" },
+	{ key: "bucket0_30", label: "1-30 days" },
 	{ key: "bucket31_60", label: "31-60 days" },
 	{ key: "bucket61_90", label: "61-90 days" },
 	{ key: "bucket90plus", label: "90+ days" },
@@ -39,6 +40,7 @@ const COLS: ColumnOption[] = [
 ];
 
 const AMOUNT_KEYS = [
+	"bucketCurrent",
 	"bucket0_30",
 	"bucket31_60",
 	"bucket61_90",
@@ -93,6 +95,7 @@ export default function AgedReceivablesPage() {
 			rows.map((r) => ({
 				id: r.id,
 				clientName: r.clientName,
+				bucketCurrent: formatCurrency(Number(r.bucketCurrent)),
 				bucket0_30: formatCurrency(Number(r.bucket0_30)),
 				bucket31_60: formatCurrency(Number(r.bucket31_60)),
 				bucket61_90: formatCurrency(Number(r.bucket61_90)),

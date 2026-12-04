@@ -332,7 +332,7 @@ export interface InventoryReportRow {
 // ============================================================================
 
 export interface AgedReceivablesBucket {
-	bucket: "0-30" | "31-60" | "61-90" | "90+";
+	bucket: "current" | "0-30" | "31-60" | "61-90" | "90+";
 	amount: number;
 	count: number;
 }
@@ -350,6 +350,8 @@ export interface AgedReceivablesResponse {
 export interface AgedReceivablesClientRow {
 	clientId: string;
 	clientName: string;
+	// Not yet due, plus credits.
+	bucketCurrent: number;
 	bucket0_30: number;
 	bucket31_60: number;
 	bucket61_90: number;

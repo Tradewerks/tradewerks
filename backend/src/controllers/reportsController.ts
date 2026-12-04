@@ -1561,11 +1561,9 @@ const AR_EXCLUDED_STATUS_SQL = Prisma.raw(
 // terms, or any credit (a negative balance nets now and never ages). `alias` is
 // "" for the un-aliased queries and "i." for the joined ones — the only thing
 // that differed between the four hand-written copies.
+// Not-yet-due balances are in, under "current", like a standard aging report.
 const arCollectableSql = (alias: "" | "i." = "") =>
-	Prisma.sql`(
-		(${Prisma.raw(`${alias}balance_due`)} > 0 AND COALESCE(${Prisma.raw(`${alias}due_date`)}, ${Prisma.raw(`${alias}created_at`)}) <= NOW())
-		OR ${Prisma.raw(`${alias}balance_due`)} < 0
-	)`;
+	Prisma.sql`${Prisma.raw(`${alias}balance_due`)} <> 0`;
 
 export const getAgedReceivables = async (organizationId: string) => {
 	const sdb = getScopedDb(organizationId);
@@ -1578,7 +1576,8 @@ export const getAgedReceivables = async (organizationId: string) => {
 				-- A credit reduces what is owed NOW, so it never ages: ageing it
 				-- would read as the organisation being slow to repay itself,
 				-- which is not a collection-risk fact about the client.
-				WHEN balance_due < 0 THEN '0-30'
+				WHEN balance_due < 0 THEN 'current'
+				WHEN COALESCE(due_date, created_at) > NOW() THEN 'current'
 				WHEN COALESCE(due_date, created_at) > NOW() - INTERVAL '31 days' THEN '0-30'
 				WHEN COALESCE(due_date, created_at) > NOW() - INTERVAL '61 days' THEN '31-60'
 				WHEN COALESCE(due_date, created_at) > NOW() - INTERVAL '91 days' THEN '61-90'
@@ -1592,9 +1591,6 @@ export const getAgedReceivables = async (organizationId: string) => {
 			-- <> 0, not > 0: a net-negative adjustment is a credit the client
 			-- can spend against this balance, so excluding it overstates
 			-- receivables by the whole credit until someone applies it.
-			-- Credits skip the due-date gate for the same reason they skip
-			-- ageing — terms govern when a charge becomes collectable, not
-			-- when a credit becomes real.
 			AND ${arCollectableSql()}
 		GROUP BY bucket
 	`;
@@ -1610,7 +1606,7 @@ export const getAgedReceivables = async (organizationId: string) => {
 			AND ${arCollectableSql()}
 	`;
 
-	const BUCKETS = ["0-30", "31-60", "61-90", "90+"] as const;
+	const BUCKETS = ["current", "0-30", "31-60", "61-90", "90+"] as const;
 	const byBucket = new Map(rows.map((r) => [r.bucket, r]));
 
 	const data = BUCKETS.map((bucket) => {
@@ -1646,6 +1642,7 @@ export const getAgedReceivablesByClient = async (organizationId: string) => {
 		{
 			clientId: string;
 			clientName: string;
+			bucketCurrent: number | null;
 			bucket0_30: number | null;
 			bucket31_60: number | null;
 			bucket61_90: number | null;
@@ -1660,7 +1657,11 @@ export const getAgedReceivablesByClient = async (organizationId: string) => {
 			-- Credits never age (see getAgedReceivables): they land in the
 			-- current bucket so they net against what is owed now.
 			SUM(CASE WHEN i.balance_due < 0
-					  OR COALESCE(i.due_date, i.created_at) > NOW() - INTERVAL '31 days'
+					  OR COALESCE(i.due_date, i.created_at) > NOW()
+				THEN i.balance_due ELSE 0 END)::float AS "bucketCurrent",
+			SUM(CASE WHEN i.balance_due > 0
+					  AND COALESCE(i.due_date, i.created_at) <= NOW()
+					  AND COALESCE(i.due_date, i.created_at) >  NOW() - INTERVAL '31 days'
 				THEN i.balance_due ELSE 0 END)::float AS "bucket0_30",
 			SUM(CASE WHEN i.balance_due > 0
 					  AND COALESCE(i.due_date, i.created_at) <= NOW() - INTERVAL '31 days'
@@ -1704,6 +1705,7 @@ export const getAgedReceivablesByClient = async (organizationId: string) => {
 		{
 			clientId: string;
 			clientName: string;
+			bucketCurrent: number | null;
 			bucket0_30: number | null;
 			bucket31_60: number | null;
 			bucket61_90: number | null;
@@ -1724,6 +1726,7 @@ export const getAgedReceivablesByClient = async (organizationId: string) => {
 			byClient.set(d.clientId, {
 				clientId: d.clientId,
 				clientName: d.clientName,
+				bucketCurrent: 0,
 				bucket0_30: 0,
 				bucket31_60: 0,
 				bucket61_90: 0,
@@ -1739,6 +1742,7 @@ export const getAgedReceivablesByClient = async (organizationId: string) => {
 		.map((r) => ({
 			clientId: r.clientId,
 			clientName: r.clientName,
+			bucketCurrent: round2(r.bucketCurrent),
 			bucket0_30: round2(r.bucket0_30),
 			bucket31_60: round2(r.bucket31_60),
 			bucket61_90: round2(r.bucket61_90),

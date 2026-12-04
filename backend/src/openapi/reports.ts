@@ -268,7 +268,7 @@ reportPage(
 reportPage(
 	"receivables/aging/by-client",
 	"Aged receivables by client",
-	"Unpaid balances per client by age: `bucket0_30`, `bucket31_60`, `bucket61_90`, `bucket90plus`, `disputed`, `total`. Summary: the same columns summed.",
+	"Unpaid balances per client by age: `bucketCurrent` (not yet due, plus credits), `bucket0_30` (days past due), `bucket31_60`, `bucket61_90`, `bucket90plus`, `disputed`, `total`. Summary: the same columns summed.",
 	{ dated: false },
 );
 reportPage(
@@ -577,11 +577,11 @@ metricReport(
 metricReport(
 	"receivables/aging",
 	"Aged receivables",
-	"Unpaid invoice balances by age (from the due date, or created date if none). Disputed invoices are counted separately but included in `totalOutstanding`.",
+	"Unpaid invoice balances by days past due (from the due date, or created date if none); `current` is not yet due, plus credits. Disputed invoices are counted separately but included in `totalOutstanding`.",
 	z.object({
 		data: z.array(
 			z.object({
-				bucket: z.enum(["0-30", "31-60", "61-90", "90+"]),
+				bucket: z.enum(["current", "0-30", "31-60", "61-90", "90+"]),
 				amount: z.number(),
 				count: z.number().int(),
 			}),

@@ -86,7 +86,7 @@ describe("getAgedReceivables — disputed carve-out", () => {
 	it("nets an unapplied credit out of the current bucket and the total", async () => {
 		answerWith(
 			[
-				{ bucket: "0-30", amount: -500, count: 1 },
+				{ bucket: "current", amount: -500, count: 1 },
 				{ bucket: "90+", amount: 2000, count: 1 },
 			],
 			[],
@@ -94,7 +94,7 @@ describe("getAgedReceivables — disputed carve-out", () => {
 
 		const result = await getAgedReceivables("org1");
 
-		expect(result.data.find((d) => d.bucket === "0-30")?.amount).toBe(-500);
+		expect(result.data.find((d) => d.bucket === "current")?.amount).toBe(-500);
 		expect(result.data.find((d) => d.bucket === "90+")?.amount).toBe(2000);
 		// $2,000 owed less a $500 credit is $1,500 of real exposure.
 		expect(result.totalOutstanding).toBe(1500);
@@ -106,12 +106,28 @@ describe("getAgedReceivables — disputed carve-out", () => {
 		const result = await getAgedReceivables("org1");
 
 		expect(result.data.map((d) => d.bucket)).toEqual([
+			"current",
 			"0-30",
 			"31-60",
 			"61-90",
 			"90+",
 		]);
 		expect(result.totalOutstanding).toBe(0);
+	});
+
+	it("counts not-yet-due money in current and in the total", async () => {
+		answerWith(
+			[
+				{ bucket: "current", amount: 800, count: 2 },
+				{ bucket: "0-30", amount: 200, count: 1 },
+			],
+			[],
+		);
+
+		const result = await getAgedReceivables("org1");
+
+		expect(result.data.find((d) => d.bucket === "current")?.amount).toBe(800);
+		expect(result.totalOutstanding).toBe(1000);
 	});
 });
 
@@ -159,6 +175,7 @@ describe("getAgedReceivablesByClient — disputed merge", () => {
 			disputed: 750,
 			total: 750,
 			count: 1,
+			bucketCurrent: 0,
 			bucket0_30: 0,
 		});
 	});

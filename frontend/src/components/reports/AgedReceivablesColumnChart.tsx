@@ -28,9 +28,15 @@ interface BucketMeta {
 // Severity is green -> yellow -> orange -> red as the debt ages 
 const BUCKET_META: BucketMeta[] = [
 	{
+		bucket: "current",
+		label: "Not yet due",
+		shortLabel: "Current",
+		barFill: "var(--color-chart-info)",
+	},
+	{
 		bucket: "0-30",
-		label: "Overdue by less than 30 days",
-		shortLabel: "0-30",
+		label: "Overdue by 30 days or less",
+		shortLabel: "1-30",
 		barFill: "var(--color-chart-success)",
 	},
 	{
