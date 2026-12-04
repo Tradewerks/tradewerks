@@ -1,3 +1,4 @@
+import { Prisma } from "../../../generated/prisma/client.js";
 import { getScopedDb } from "../context.js";
 import { CONSUMPTION_MOVEMENT_PREDICATE, CONSUMPTION_SIGNED_QTY } from "../inventory.js";
 
@@ -20,6 +21,45 @@ export interface ConsumptionCostRow {
 
 // Mirrors reportsController.ts's REPORT_ROW_CAP
 const ROW_CAP = 10000;
+
+// Needs a `relevant_items("inventoryItemId")` CTE defined before it.
+export const receiptWacCtes =(orgId: string) => Prisma.sql`
+	-- Cumulative receipt qty/spend per item, as of each receipt row, so the
+	-- LATERAL join below can pick "running totals as of the last receipt at
+	-- or before this consumption event" without re-summing per row.
+	receipt_wac AS (
+		SELECT
+			sm.inventory_item_id,
+			sm.created_at,
+			sm.id,
+			SUM(sm.qty) OVER w AS running_qty,
+			SUM(sm.qty * sm.unit_cost) OVER w AS running_spend
+		FROM stock_movement sm
+		JOIN relevant_items ri ON ri."inventoryItemId" = sm.inventory_item_id
+		WHERE sm.organization_id = ${orgId}
+			AND sm.reason IN ('receive', 'supplier_purchase')
+			AND sm.unit_cost IS NOT NULL
+			-- A field purchase consumed on the job never entered stock: counting
+			-- it as a receipt spreads its (usually premium) price across WAC.
+			AND sm.to_location_type <> 'consumed'
+		WINDOW w AS (
+			PARTITION BY sm.inventory_item_id
+			ORDER BY sm.created_at, sm.id
+			ROWS UNBOUNDED PRECEDING
+		)
+	),
+	-- Postgres rejects DISTINCT inside an OVER() window aggregate, so this is
+	-- a plain GROUP BY instead of a column on receipt_wac above.
+	item_unit_counts AS (
+		SELECT sm.inventory_item_id, COUNT(DISTINCT sm.unit) AS distinct_units
+		FROM stock_movement sm
+		JOIN relevant_items ri ON ri."inventoryItemId" = sm.inventory_item_id
+		WHERE sm.organization_id = ${orgId}
+			AND sm.reason IN ('receive', 'supplier_purchase')
+			AND sm.unit_cost IS NOT NULL
+			AND sm.to_location_type <> 'consumed'
+		GROUP BY sm.inventory_item_id
+	),`
 
 /**
  * Prices every inventory-consumption event (parts used on a job, direct
@@ -62,42 +102,7 @@ export async function computeConsumptionCosts(
 		relevant_items AS (
 			SELECT DISTINCT "inventoryItemId" FROM consumption_events
 		),
-		-- Cumulative receipt qty/spend per item, as of each receipt row, so the
-		-- LATERAL join below can pick "running totals as of the last receipt at
-		-- or before this consumption event" without re-summing per row.
-		receipt_wac AS (
-			SELECT
-				sm.inventory_item_id,
-				sm.created_at,
-				sm.id,
-				SUM(sm.qty) OVER w AS running_qty,
-				SUM(sm.qty * sm.unit_cost) OVER w AS running_spend
-			FROM stock_movement sm
-			JOIN relevant_items ri ON ri."inventoryItemId" = sm.inventory_item_id
-			WHERE sm.organization_id = ${orgId}
-				AND sm.reason IN ('receive', 'supplier_purchase')
-				AND sm.unit_cost IS NOT NULL
-				-- A field purchase consumed on the job never entered stock: counting
-				-- it as a receipt spreads its (usually premium) price across WAC.
-				AND sm.to_location_type <> 'consumed'
-			WINDOW w AS (
-				PARTITION BY sm.inventory_item_id
-				ORDER BY sm.created_at, sm.id
-				ROWS UNBOUNDED PRECEDING
-			)
-		),
-		-- Postgres rejects DISTINCT inside an OVER() window aggregate, so this is
-		-- a plain GROUP BY instead of a column on receipt_wac above.
-		item_unit_counts AS (
-			SELECT sm.inventory_item_id, COUNT(DISTINCT sm.unit) AS distinct_units
-			FROM stock_movement sm
-			JOIN relevant_items ri ON ri."inventoryItemId" = sm.inventory_item_id
-			WHERE sm.organization_id = ${orgId}
-				AND sm.reason IN ('receive', 'supplier_purchase')
-				AND sm.unit_cost IS NOT NULL
-				AND sm.to_location_type <> 'consumed'
-			GROUP BY sm.inventory_item_id
-		),
+		${receiptWacCtes(orgId)}
 		priced AS (
 			SELECT
 				ce.*,

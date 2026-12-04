@@ -621,7 +621,8 @@ export interface PurchasesBySupplierSummary {
 // SALES BY PRODUCT
 // ============================================================================
 
-// Pre-tax. Cost is today's inventory cost; null when the item has none.
+// Pre-tax. Cost is each line at the item's average purchase cost on the sale date
+// (same as COGS), falling back to today's cost; null when nothing could be priced.
 export interface SalesByProductRow {
 	id: string;
 	itemName: string;
@@ -633,6 +634,7 @@ export interface SalesByProductRow {
 	cost: number | null;
 	grossProfit: number | null;
 	marginPct: number | null;
+	costCoverage: "Full" | "Estimated" | "Partial" | "No Cost Data";
 	lastSold: string;
 }
 

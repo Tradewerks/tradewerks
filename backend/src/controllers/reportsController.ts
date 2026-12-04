@@ -33,6 +33,7 @@ import {
 	computeConsumptionCosts,
 	computeJobDirectCosts,
 	ConsumptionCostRow,
+	receiptWacCtes,
 } from "../lib/reports/costing.js";
 import { buildShiftSegments } from "./timesheetController.js";
 import { truncate } from "node:fs";
@@ -3411,18 +3412,22 @@ export const getPaymentsReportPage = async (
 // COGs (cost of goods) Report
 // ============================================================================
 
+// Shared by COGS and Sales by Product so the two label the same data the same way.
+const costCoverageOf = (exact: number, fallback: number, noCost: number) =>
+	fallback === 0 && noCost === 0 ? "Full"
+	: noCost === 0 ? "Estimated"
+	: exact + fallback > 0 ? "Partial"
+	: "No Cost Data";
+
 const summarizeCostSource = (events: ConsumptionCostRow[]) => {
 	const priced = events.filter((e) => e.costSource !== "no_cost_data");
 	const pricedQty = round2(priced.reduce((s, e) => s + e.qtyConsumed, 0));
 	const pricedTotal = round2(priced.reduce((s, e) => s + e.totalCost, 0));
 	const totalCogs = priced.length === 0 ? null : pricedTotal;
-	const hasNoData = events.some(e=> e.costSource === "no_cost_data");
 	// "actual" is the price actually paid, so it is exact like wac, not a fallback.
-	const allExact = events.every(e => e.costSource === "wac" || e.costSource === "actual");
-	const costCoverage = allExact ? "Full"
-		: !hasNoData ? "Estimated"
-		: priced.length > 0 ? "Partial"
-		: "No Cost Data";
+	const exact = events.filter((e) => e.costSource === "wac" || e.costSource === "actual").length;
+	const noCost = events.length - priced.length;
+	const costCoverage = costCoverageOf(exact, priced.length - exact, noCost);
 	return { totalCogs, costCoverage, pricedQty, pricedTotal };
 }
 
@@ -4562,6 +4567,9 @@ type SalesByProductRaw = {
 	discount: number;
 	cost: number | null;
 	lastSold: Date;
+	wacLines: number;
+	fallbackLines: number;
+	noCostLines: number;
 };
 
 export type SalesByProductItem = {
@@ -4575,6 +4583,7 @@ export type SalesByProductItem = {
 	cost: number | null;
 	grossProfit: number | null;
 	marginPct: number | null;
+	costCoverage: ReturnType<typeof costCoverageOf>;
 	lastSold: Date;
 };
 
@@ -4582,31 +4591,80 @@ export const getSalesByProduct = async (startDate: string | undefined, endDate: 
 	const sdb = getScopedDb(orgId);
 	const df = buildDateFilter(startDate, endDate);
 
+	// Each line is costed at the item's WAC as of the sale date, same rules as COGS
+	// (lib/reports/costing.ts), so past periods don't move when item.cost changes.
 	const rows = await sdb.$queryRaw<SalesByProductRaw[]>`
+		WITH sold_lines AS (
+			SELECT
+				ili.inventory_item_id                     AS "inventoryItemId",
+				ili.invoice_id,
+				ili.quantity,
+				ili.total,
+				ili.total / NULLIF(i.subtotal, 0) * COALESCE(i.discount_amount, 0) AS discount,
+				COALESCE(i.issue_date, i.created_at)      AS sold_at
+			FROM invoice_line_item ili
+			JOIN invoice i ON i.id = ili.invoice_id
+			WHERE i.organization_id = ${orgId}
+				AND ili.inventory_item_id IS NOT NULL
+				AND i.status NOT IN ('Draft', 'Void')
+				${df.gte ? Prisma.sql`AND COALESCE(i.issue_date, i.created_at) >= ${df.gte}` : Prisma.empty}
+				${df.lte ? Prisma.sql`AND COALESCE(i.issue_date, i.created_at) <= ${df.lte}` : Prisma.empty}
+		),
+		relevant_items AS (
+			SELECT DISTINCT "inventoryItemId" FROM sold_lines
+		),
+		${receiptWacCtes(orgId)}
+		priced AS (
+			SELECT
+				sl.*,
+				CASE
+					WHEN iuc.distinct_units = 1 AND rw.running_qty IS NOT NULL AND rw.running_qty <> 0
+						THEN rw.running_spend / rw.running_qty
+					ELSE ii.cost
+				END AS unit_cost,
+				CASE
+					WHEN iuc.distinct_units = 1 AND rw.running_qty IS NOT NULL AND rw.running_qty <> 0
+						THEN 'wac'
+					WHEN ii.cost IS NULL THEN 'no_cost_data'
+					ELSE 'fallback'
+				END AS cost_source
+			FROM sold_lines sl
+			JOIN inventory_item ii ON ii.id = sl."inventoryItemId"
+			LEFT JOIN item_unit_counts iuc ON iuc.inventory_item_id = sl."inventoryItemId"
+			LEFT JOIN LATERAL (
+				SELECT running_qty, running_spend
+				FROM receipt_wac rw
+				WHERE rw.inventory_item_id = sl."inventoryItemId"
+					AND rw.created_at <= sl.sold_at
+				ORDER BY rw.created_at DESC, rw.id DESC
+				LIMIT 1
+			) rw ON true
+		)
 		SELECT
 			ii.id                                     AS "itemId",
 			ii.name                                   AS "itemName",
-			SUM(ili.quantity)::float                  AS "unitsSold",
-			COUNT(DISTINCT i.id)::int                 AS "invoiceCount",
-			SUM(ili.total)::float                     AS "grossRevenue",
-			COALESCE(SUM(ili.total / NULLIF(i.subtotal, 0) * COALESCE(i.discount_amount, 0)), 0)::float AS "discount",
-			(SUM(ili.quantity) * ii.cost)::float      AS "cost",
-			MAX(COALESCE(i.issue_date, i.created_at)) AS "lastSold"
-		FROM invoice_line_item ili
-		JOIN invoice i ON i.id = ili.invoice_id
-		JOIN inventory_item ii ON ii.id = ili.inventory_item_id
-		WHERE i.organization_id = ${orgId}
-			AND i.status NOT IN ('Draft', 'Void')
-			${df.gte ? Prisma.sql`AND COALESCE(i.issue_date, i.created_at) >= ${df.gte}` : Prisma.empty}
-			${df.lte ? Prisma.sql`AND COALESCE(i.issue_date, i.created_at) <= ${df.lte}` : Prisma.empty}
-		GROUP BY ii.id, ii.name, ii.cost
+			SUM(p.quantity)::float                    AS "unitsSold",
+			COUNT(DISTINCT p.invoice_id)::int         AS "invoiceCount",
+			SUM(p.total)::float                       AS "grossRevenue",
+			COALESCE(SUM(p.discount), 0)::float       AS "discount",
+			SUM(p.quantity * p.unit_cost)::float      AS "cost",
+			MAX(p.sold_at)                            AS "lastSold",
+			COUNT(*) FILTER (WHERE p.cost_source = 'wac')::int          AS "wacLines",
+			COUNT(*) FILTER (WHERE p.cost_source = 'fallback')::int     AS "fallbackLines",
+			COUNT(*) FILTER (WHERE p.cost_source = 'no_cost_data')::int AS "noCostLines"
+		FROM priced p
+		JOIN inventory_item ii ON ii.id = p."inventoryItemId"
+		GROUP BY ii.id, ii.name
+		ORDER BY "grossRevenue" DESC, ii.id
 		LIMIT ${REPORT_ROW_CAP}
 	`;
 
 	return { rows: rows
 		.map((r): SalesByProductItem => {
 			const netRevenue = round2(r.grossRevenue - r.discount);
-			const grossProfit = r.cost === null ? null : round2(netRevenue - r.cost);
+			// Any unpriced line (Partial / No Cost Data) means cost covers fewer units
+			// than revenue, so profit is unknown rather than inflated.
+			const grossProfit = r.cost === null || r.noCostLines > 0 ? null : round2(netRevenue - r.cost);
 			return {
 				id: r.itemId,
 				itemName: r.itemName,
@@ -4618,6 +4676,7 @@ export const getSalesByProduct = async (startDate: string | undefined, endDate: 
 				cost: r.cost === null ? null : round2(r.cost),
 				grossProfit,
 				marginPct: grossProfit === null || netRevenue === 0 ? null : round2((grossProfit / netRevenue) * 100),
+				costCoverage: costCoverageOf(r.wacLines, r.fallbackLines, r.noCostLines),
 				lastSold: r.lastSold,
 			};
 		})
@@ -4999,9 +5058,9 @@ export const getPageSummary = async (orgId: string, page:string, startDate?: str
 					_sum: { total: true },
 				}),
 				// Collected = payments recorded in the range, partials included — the same
-				// definition as the Payments report. invoice.paid_at/amount_paid only move
-				// once an invoice is fully paid, so they drop partial payments and date the
-				// rest by the final one.
+				// definition as the Payments report. invoice.paid_at is only set once an
+				// invoice is fully paid, so bucketing by it drops partials and dates the
+				// rest by the final payment.
 				sdb.invoice_payment.aggregate({
 					where: {
 						invoice: { organization_id: orgId, status: ISSUED_INVOICE_STATUS },
